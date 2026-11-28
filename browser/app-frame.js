@@ -35,6 +35,9 @@ function frame(now) {
   try {
     const focused=document.hasFocus(),editing=app.raceMenu.open||app.editor.isOpen;
     const accepts=document.activeElement===canvas && focused && !editing;
+    const backPads=app.testPads || Array.from(navigator.getGamepads?.() || []),backNow=backPads.some(p=>p?.connected&&(p.buttons[1]?.pressed||p.buttons[8]?.pressed));
+    if(backNow&&!app.backHeld){if(app.mapPanel?.open)app.mapPanel.dialog.close();else if(app.raceMenu.open)app.raceMenu.close();}
+    app.backHeld=backNow;
     const controls={...input.sample(keys,app.testPads || Array.from(navigator.getGamepads?.() || []),accepts,settings.controls,!focused||!editing,
       !app.flight&&app.choice.vehicle==='podracer')};
     if(app.launchFrame())return;
