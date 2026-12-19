@@ -85,4 +85,6 @@ test('player-facing errors drop the diagnostic code prefix and keep the message'
   assert.equal(context.playerMessage('INVALID_FOLDER: WoW data folder not found'),'WoW data folder not found');
   assert.equal(context.playerMessage('Read permission was not granted.'),'Read permission was not granted.');
   assert.equal(context.playerMessage('Error: x'),'Error: x');
+  assert.equal(context.playerMessage('WDL: bad header'),'WDL: bad header');
+  assert.equal(context.playerMessage('CORRUPT: WDL: bad header'),'WDL: bad header');
 });

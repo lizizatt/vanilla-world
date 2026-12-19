@@ -15,8 +15,9 @@ import {weightedSplit} from './engine-pair.js';
 import {bodyAltitudes} from './space-flight.js';
 
 import {WorldClient} from './world-client.js';
-// Worker errors carry a diagnostic code prefix (e.g. "INVALID_FOLDER: "); players see only the message.
-export function playerMessage(message) {return String(message).replace(/^[A-Z][A-Z_]+: /,'');}
+// Worker errors carry an AssetError code prefix (e.g. "INVALID_FOLDER: "); players see only the message. Other prefixes ("WDL: ") stay.
+const ASSET_ERROR_PREFIX=/^(?:CLOSED|CORRUPT|DEFERRED|INVALID_FOLDER|INVALID_PATH|IO|LIMIT|NOT_FOUND|PERMISSION|STORAGE|UNSUPPORTED): /;
+export function playerMessage(message) {return String(message).replace(ASSET_ERROR_PREFIX,'');}
 export function installLoading(app) {
 const {canvas,cameraCollision,evidence,defaults,settings,loading,loadingArt,mapPanel,music,client}=app;
 const $=id=>document.getElementById(id);
