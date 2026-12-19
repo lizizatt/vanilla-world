@@ -15,9 +15,12 @@ import {weightedSplit} from './engine-pair.js';
 import {bodyAltitudes} from './space-flight.js';
 
 import {WorldClient} from './world-client.js';
+// Worker errors carry a diagnostic code prefix (e.g. "INVALID_FOLDER: "); players see only the message.
+export function playerMessage(message) {return String(message).replace(/^[A-Z][A-Z_]+: /,'');}
 export function installLoading(app) {
 const {canvas,cameraCollision,evidence,defaults,settings,loading,loadingArt,mapPanel,music,client}=app;
 const $=id=>document.getElementById(id);
+const selectLabel=$('select').textContent;
 Object.assign(app,{loadingProgress,fail,open,showReconnect,operation,arrival,waitNearby,loadingFrame,
   soiSwap:(id,options)=>options?.seamless||app.arriving?soiSwap(app,id):arrival(()=>soiSwap(app,id),'Changing world'),
   budgetEngines:gpu=>budgetEngines(app,gpu)});
@@ -46,7 +49,7 @@ function fail(error) {
   if(loading.open)loading.close();
   if(error.name==='AbortError')return;
   const message=error.message || String(error);
-  console.error(error);evidence.errors.push(message);$('error').textContent=message;$('error').hidden=false;
+  console.error(error);evidence.errors.push(message);$('error').textContent=playerMessage(message);$('error').hidden=false;
 }
 function dockFolderButtons(inMenu) {
   const host=$(inMenu?'data-folder':'folder-extras');
@@ -168,7 +171,7 @@ app.gateKit=undefined;void loadGateKit((a,p)=>client.request(a,p),()=>getSwe1r()
 }
 // A remembered handle whose permission needs a click offers one continue button plus a way to pick another folder.
 function showReconnect(on) {
-  $('select').textContent=on?`Continue with ${app.folder.name}`:'Choose Data';$('different').hidden=!on;
+  $('select').textContent=on?`Continue with ${app.folder.name}`:selectLabel;$('different').hidden=!on;
 }
 $('different').addEventListener('click',async()=>{app.permissionNeeded=false;showReconnect(false);app.folder=undefined;await select();});
 async function select() {

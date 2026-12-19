@@ -79,3 +79,10 @@ test('inactive horizon events follow the swapped engine body instead of its init
   assert.deepEqual(received.at(-1),['azeroth','horizon-material']);
   assert.equal(app.engineCounts.azeroth.events,1);
 });
+
+test('player-facing errors drop the diagnostic code prefix and keep the message',()=>{
+  const {context}=arrivalFixture(()=>new Promise(()=>{}));
+  assert.equal(context.playerMessage('INVALID_FOLDER: WoW data folder not found'),'WoW data folder not found');
+  assert.equal(context.playerMessage('Read permission was not granted.'),'Read permission was not granted.');
+  assert.equal(context.playerMessage('Error: x'),'Error: x');
+});
