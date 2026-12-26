@@ -401,3 +401,26 @@ fn hostile_input_errors_without_panicking() {
         }
     }
 }
+
+#[test]
+fn typed_rows_read_scalars_arrays_and_strings() {
+    let table = Db2Table::parse(plain_table(b"WDC4").build(), &[]).unwrap();
+    assert_eq!(
+        table.rows().map(|r| r.id()).collect::<Vec<_>>(),
+        [10, 11, 12, 20]
+    );
+    let row = table.row(10).unwrap();
+    assert_eq!(row.parent().unwrap(), Some(99));
+    assert_eq!(row.string(0).unwrap(), "a");
+    assert_eq!(row.u16(1).unwrap(), 0xFFFE);
+    assert_eq!(row.i32(1).unwrap(), -2);
+    assert_eq!(row.array::<i32>(1).unwrap(), [-2, 7]);
+    assert_eq!(row.u8(1), Err(Error::OutOfRange(1)));
+    assert_eq!(row.u32(3), Err(Error::OutOfRange(3)));
+    let row = table.row(20).unwrap();
+    assert_eq!(row.u8(1).unwrap(), 3);
+    assert_eq!(row.u32(1).unwrap(), 3);
+    assert_eq!(row.array::<u16>(1).unwrap(), [3, 4]);
+    assert_eq!(row.f32(2).unwrap(), -2.0);
+    assert!(matches!(table.row(13), Err(Error::UnknownId(13))));
+}

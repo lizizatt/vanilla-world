@@ -3,7 +3,7 @@
 use benilla_dbc::db2::{Db2, Error};
 use wasm_bindgen::prelude::*;
 
-const MAX_FILE: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_FILE: usize = 64 * 1024 * 1024;
 
 fn js(error: Error) -> JsValue {
     JsValue::from_str(&error.to_string())

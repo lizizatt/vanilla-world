@@ -7,6 +7,9 @@ use std::ops::Range;
 
 use benilla_bytes::{capped, ByteExt};
 
+mod table;
+pub use table::{Db2Row, Db2Table, Db2Value};
+
 /// Header flag: records are variable-sized and located by an offset map.
 const FLAG_OFFSET_MAP: u16 = 0x01;
 /// Header flag: the offset map's id list precedes the relationship data.
@@ -26,6 +29,8 @@ pub enum Error {
     UnknownField(usize),
     /// A sparse table's field was read as the other kind than `string_fields` declared.
     FieldKind(usize),
+    /// A field's value does not fit the type it was read as.
+    OutOfRange(usize),
 }
 
 impl std::fmt::Display for Error {
@@ -36,6 +41,7 @@ impl std::fmt::Display for Error {
             Error::Invalid(what) => write!(f, "invalid DB2: {what}"),
             Error::UnknownId(id) => write!(f, "no record with id {id}"),
             Error::UnknownField(i) => write!(f, "no field {i}"),
+            Error::OutOfRange(i) => write!(f, "field {i} does not fit the requested type"),
             Error::FieldKind(i) => {
                 write!(
                     f,
