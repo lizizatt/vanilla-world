@@ -756,13 +756,12 @@ fn md21_flattens_nested_track_keys_without_losing_sequence_slots() {
 }
 
 #[test]
-fn external_skin_resolves_banked_vertices_and_multitexture_batches() {
+fn external_skin_resolves_banked_triangles_and_multitexture_batches() {
     let mut b = vec![0; 48];
     b[..4].copy_from_slice(b"SKIN");
     let count = 0x10006;
-    let indices = append_array(&mut b, 4, count, &vec![0; count as usize * 2]);
+    let indices = append_array(&mut b, 4, 6, &[0; 12]);
     b[indices + 6..indices + 8].copy_from_slice(&2u16.to_le_bytes());
-    b[indices + 0x20006..indices + 0x20008].copy_from_slice(&50u16.to_le_bytes());
     let triangles = append_array(&mut b, 12, count, &vec![0; count as usize * 2]);
     b[triangles + 0x20004..triangles + 0x2000a].copy_from_slice(&[3, 0, 4, 0, 5, 0]);
     let section = append_array(&mut b, 28, 2, &[0; 96]) + 48;
@@ -782,16 +781,16 @@ fn external_skin_resolves_banked_vertices_and_multitexture_batches() {
             high.triangle_start,
             high.triangle_count
         ),
-        (7, 1, 0x10003, 0x10002, 3)
+        (7, 1, 3, 0x10002, 3)
     );
     let tri = skin.triangles()[high.triangle_start as usize];
-    assert_eq!(skin.resolve_vertex_index(high, tri), Some(0x10032));
+    assert_eq!(skin.resolve_vertex_index(high, tri), Some(2));
     assert_eq!(
         skin.resolve_vertex_index(&skin.submeshes()[0], tri),
         Some(2)
     );
     assert_eq!(skin.resolve_vertex_index(high, 6), None);
-    assert_eq!(skin.indices_u32()[0x10003], 50);
+    assert_eq!(skin.indices_u32()[3], 2);
     let batch = &skin.batches()[1];
     assert_eq!(batch.skin_section_index, 1);
     assert_eq!(batch.texture_count, 2);

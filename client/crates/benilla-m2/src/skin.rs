@@ -49,15 +49,16 @@ impl Skin {
     pub fn indices(&self) -> &Vec<u16> {
         &self.indices
     }
-    /// Raw lookup entries widened to u32; use the section to resolve banked entries.
+    /// Raw vertex lookup entries widened to u32.
     pub fn indices_u32(&self) -> Vec<u32> {
         self.indices.iter().copied().map(u32::from).collect()
     }
-    /// Resolve a triangle entry through the section's vertex lookup bank.
-    pub fn resolve_vertex_index(&self, section: &SkinSection, tri_entry: u16) -> Option<u32> {
-        let bank = u32::from(section.level) << 16;
-        let index = *self.indices.get((bank | u32::from(tri_entry)) as usize)?;
-        Some(bank | u32::from(index))
+    /// Resolve a triangle entry; the section level only extends the triangle start.
+    pub fn resolve_vertex_index(&self, _section: &SkinSection, tri_entry: u16) -> Option<u32> {
+        self.indices
+            .get(usize::from(tri_entry))
+            .copied()
+            .map(u32::from)
     }
     pub fn triangles(&self) -> &Vec<u16> {
         &self.triangles
@@ -118,7 +119,7 @@ impl Skin {
             submeshes.push(SkinSection {
                 id: s.u16_at(0).ok_or(Error::Truncated)?, // skinSectionId @ +0x00
                 level,
-                vertex_start: bank | u32::from(s.u16_at(4).ok_or(Error::Truncated)?),
+                vertex_start: u32::from(s.u16_at(4).ok_or(Error::Truncated)?),
                 triangle_start: bank | u32::from(s.u16_at(8).ok_or(Error::Truncated)?),
                 triangle_count: s.u16_at(10).ok_or(Error::Truncated)?,
             });

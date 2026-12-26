@@ -23,8 +23,7 @@ fn native_skin(level: u16) -> Vec<u8> {
     let bank = usize::from(level) << 16;
     let mut b = vec![0; 48];
     b[..4].copy_from_slice(b"SKIN");
-    let lookup = add_array(&mut b, 4, (bank + 3) as u32, &vec![0; (bank + 3) * 2]);
-    b[lookup + bank * 2..lookup + (bank + 3) * 2].copy_from_slice(&[0, 0, 1, 0, 2, 0]);
+    add_array(&mut b, 4, 3, &[0, 0, 1, 0, 2, 0]);
     let tris = add_array(&mut b, 12, (bank + 3) as u32, &vec![0; (bank + 3) * 2]);
     b[tris + bank * 2..tris + (bank + 3) * 2].copy_from_slice(&[0, 0, 1, 0, 2, 0]);
     let section = add_array(&mut b, 28, 1, &[0; 48]);
@@ -44,7 +43,7 @@ fn native_md20(level: u16) -> Vec<u8> {
     b[0x44] = 1;
     let vertices = add_array(&mut b, 0x3c, (bank + 3) as u32, &vec![0; (bank + 3) * 48]);
     for (i, p) in [[10.0f32, 0.0, 0.0], [11.0, 0.0, 0.0], [10.0, 1.0, 0.0]].iter().enumerate() {
-        let v = vertices + (bank + i) * 48;
+        let v = vertices + i * 48;
         for (axis, value) in p.iter().enumerate() {
             b[v + axis * 4..v + axis * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
