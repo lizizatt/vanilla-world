@@ -3,9 +3,10 @@ import { readFile } from 'node:fs/promises';
 import { shellManifest, stampServiceWorker } from './shell-manifest.mjs';
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json':'application/json', '.svg':'image/svg+xml', '.glb':'model/gltf-binary', '.jpg':'image/jpeg', '.jpeg':'image/jpeg', '.png':'image/png', '.adt':'application/octet-stream', '.m2':'application/octet-stream', '.wmo':'application/octet-stream', '.blp':'application/octet-stream' };
+for(const ext of ['.skin','.skel','.anim'])types[ext]='application/octet-stream';
 // Served files = the generated shell manifest (import graph, re-read per second so new files need no restart) plus optional local-only assets.
 const optional = /^\/(?:vehicles\/[a-z0-9-]+\.glb|local\/npc-spawns\.json|world-map-art\.jpg|npc-pack\.json|zephras-heightmap\.json|zephras-minimap\.png)$/;
-const wowfRoute = /^\/wowf\/(?:manifest\.json|gear-manifest\.json|(?:zephras|riverglades)\/[a-z0-9_]+\.(?:adt|blp)|(?:m2|wmo|tex)\/[a-z0-9_]+\.(?:m2|wmo|blp)|screenshots\/[A-Za-z0-9_.-]+\.(?:jpg|jpeg))$/;
+const wowfRoute = /^\/wowf\/(?:manifest\.json|gear-manifest\.json|(?:zephras|riverglades)\/[a-z0-9_]+\.(?:adt|blp)|(?:m2|wmo|tex)\/[a-z0-9_]+\.(?:m2|wmo|blp)|m2\/\d+\.(?:skin|skel|anim)|screenshots\/[A-Za-z0-9_.-]+\.(?:jpg|jpeg))$/;
 let cached = { at: 0, manifest: null, set: new Set() };
 async function shell() {
   if (Date.now() - cached.at > 1000) {

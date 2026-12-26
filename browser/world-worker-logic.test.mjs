@@ -1,8 +1,33 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {boundsWithin} from './scene-stream.js';
-import {createTerrainIndex} from './world-worker-logic.js';
+import {createTerrainIndex,validateMd21Actor} from './world-worker-logic.js';
 import {boot,runInContext} from './world-worker-fixtures.mjs';
+
+test('MD21 actor payloads prefer the parent rig and preserve external animation IDs',()=>{
+  const md21Bytes=Uint8Array.of(77,68,50,49),skinBytes=Uint8Array.of(83,75,73,78);
+  const skelBytes=Uint8Array.of(1),parentSkelBytes=Uint8Array.of(2);
+  const animBuffers=[{animId:0,subAnimId:65535,bytes:Uint8Array.of(3)}];
+  assert.equal(validateMd21Actor({path:'legacy.m2'}),null);
+  assert.deepEqual(validateMd21Actor({md21Bytes,skinBytes,skelBytes,animBuffers:null}),
+    {md21Bytes,skinBytes,skelBytes,animBuffers:null});
+  assert.deepEqual(validateMd21Actor({md21Bytes,skinBytes,skelBytes,parentSkelBytes,animBuffers}),
+    {md21Bytes,skinBytes,skelBytes:parentSkelBytes,animBuffers});
+});
+
+test('MD21 actor validation rejects missing, malformed and duplicate companions',()=>{
+  const md21Bytes=Uint8Array.of(77,68,50,49),skinBytes=Uint8Array.of(83,75,73,78);
+  const clip={animId:4,subAnimId:0,bytes:Uint8Array.of(1)};
+  for(const [patch,error] of [
+    [{md21Bytes:null},/md21Bytes/],[{md21Bytes:skinBytes},/md21Bytes/],[{skinBytes:[1]},/skinBytes/],
+    [{skelBytes:new Uint8Array()},/skelBytes/],[{parentSkelBytes:new ArrayBuffer(1)},/parentSkelBytes/],
+    [{animBuffers:{}},/animBuffers/],[{animBuffers:[null]},/animation ID/],
+    [{animBuffers:[{...clip,animId:65536}]},/animation ID/],
+    [{animBuffers:[{...clip,subAnimId:1.5}]},/animation ID/],
+    [{animBuffers:[{...clip,bytes:new Uint8Array()}]},/animation bytes/],
+    [{animBuffers:[clip,clip]},/duplicate/],
+  ])assert.throws(()=>validateMd21Actor({md21Bytes,skinBytes,...patch}),error);
+});
 
 test('terrain grid preserves exhaustive distance ordering across offsets, edges and source changes',()=>{
   const tile=1600/3;

@@ -40,14 +40,14 @@ struct V {@builtin(position) clip:vec4f,@location(0) p:vec3f,@location(1) n:vec3
   if(v.material==9.0 && ((u.wave.z>0.0 && max(abs(v.w.x-u.wave.x),abs(v.w.y-u.wave.y))<u.wave.z) || !clipLive(v.w.xy))){discard;}
   if(v.material==2.0 && v.n.z<.5 && wv.head.x>.5 && max(abs(v.p.x-wv.clip.x),abs(v.p.z-wv.clip.y))<wv.clip.z && waveMaskInner(v.p.xz) && waveAmp(v.p.xz)>=${MASK_FILL_EPS}){discard;}
   let dx=dpdx(v.p.xz);let dy=dpdy(v.p.xz);let rampWidth=fwidth(v.n.x);
-  let light=.35+.65*max(dot(normalize(v.n),normalize(vec3f(-.3,1.0,.4))),0.0);
+  let light=.35+.65*max(dot(normalize(v.n),select(normalize(vec3f(-.3,1.0,.4)),u.pad[1].xyz,u.pad[0].w>.5)),0.0);
   var color=vec3f(${groundBase})*light;
   let cell=vec2f(u.tile.w%64.0,floor(u.tile.w/64.0));
   let mapUv=(cell+clamp(v.uv,vec2f(.5/32.0),vec2f(1.0-.5/32.0)))/64.0;
   let mapColor=textureSample(minimap,mapSampler,mapUv);
   if((v.material==0.0 || v.material==3.0) && u.tile.w>=0.0){color=mix(color,mapColor.rgb,mapColor.a);}
   if(v.material==1.0){color=vec3f(.1,.89,.82)*light;}
-  color=grade(color);
+  color=grade(color*select(1.0,light,u.pad[0].w>.5&&mapColor.a>0.0&&u.tile.w>=0.0&&(v.material==0.0||v.material==3.0)));
   if(v.material>=5.0 && v.material<9.0){
     let kind=v.material-5.0;
     color=select(select(select(vec3f(1.0,.72,.1),vec3f(.95),kind==2.0),vec3f(.85,.08,.06),kind==1.0),vec3f(.22,.22,.24),kind==0.0)*select(max(light,.8),1.0,kind==3.0);
@@ -83,7 +83,7 @@ struct V {@builtin(position) clip:vec4f,@location(0) p:vec3f,@location(1) uv:vec
     (z-u.settings.w)*u.eye.w/(u.eye.w-u.settings.w),z);
   v.p=position;v.uv=uv;v.layers=vec4u(ids);v.chunk=u32(chunk);
   v.tileUv=p.xz/(1600.0/3.0);
-  v.light=clamp(.4+.6*max(dot(normalize(n),normalize(vec3f(-.3,1.0,.4))),0.0),0.0,1.0);
+  v.light=clamp(.4+.6*max(dot(normalize(n),select(normalize(vec3f(-.3,1.0,.4)),u.pad[1].xyz,u.pad[0].w>.5)),0.0),0.0,1.0);
   return v;
 }
 @fragment fn fs(v:V)->@location(0) vec4f {
@@ -137,7 +137,8 @@ struct V {@builtin(position) clip:vec4f,@location(0) p:vec3f,@location(1) n:vec3
   let coverage=u.material.w*select(1.0,1.0-smoothstep(3500.0,6000.0,distance),u.material.z>0.0);
   if(fract(dot(floor(v.clip.xy),vec2f(.754877666,.569840296)))>=coverage){discard;}
   let sidn=u.material.y>=2.0;let sp=u32(max(u.material.y-2.0,0.0));let sidnRgb=vec3f(f32((sp>>8u)&15u),f32((sp>>4u)&15u),f32(sp&15u))/15.0;
-  let light=mix(.4+.6*max(dot(normalize(v.n),normalize(vec3f(-.3,1.0,.4))),0.0),1.0,select(u.material.y,0.0,sidn));
+  let sun=vec3f(u.model[0].w,u.model[1].w,u.model[2].w);
+  let light=mix(.4+.6*max(dot(normalize(v.n),select(normalize(vec3f(-.3,1.0,.4)),sun,dot(sun,sun)>.5)),0.0),1.0,select(u.material.y,0.0,sidn));
   let fog=max(max(clamp(distance/150000.0,0.0,.93),valleyHaze(v.p))*(1.0-u.bend.y),u.material.z*.8*smoothstep(3500.0,6000.0,distance));
   // Unlit/emissive batches (lamp glass, windows, braziers) keep their colour through the sim-clock night instead of taking the night grade.
   let glow=select(u.material.y,0.0,sidn)*nightK();

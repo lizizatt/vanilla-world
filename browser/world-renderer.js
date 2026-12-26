@@ -18,7 +18,7 @@ import {horizonDip} from './space.js';
 import {planetFactorsFor,bodiesEnabled} from './bodies.js';
 import {activeBody,activeFramedBody,activeFrame} from './body-shaders.js';
 import {northNightFill,northFlagLamp,northTwilightSun} from './polar-light.js';
-import {skyUniform,DAY} from './sky.js';
+import {skyUniform,DAY,DUSK_ATMOSPHERE,resolveAtmosphere} from './sky.js';
 import {eluneSkyAt,AIRLESS_SKY} from './elune-sky.js';
 import {localSunAt,solarTime} from './local-sun.js';
 import {SimClock,sanitiseScale,daylightAt,CloudClock} from './sim-clock.js';
@@ -190,11 +190,23 @@ export class WorldRenderer {
     this.localTime=moonSky?this.timeOfDay:solarTime(this.sunLocal);
     const northNight=!airless&&activeFrame()==='N'?northNightFill(this.view.eye[0],this.view.eye[2],activeBody().radius):0;
     if(northNight>0)this.sunLocal=northTwilightSun(this.sunLocal,northNight);
-    const daylight=this.daylight=moonSky?moonSky.daylight:Math.max(daylightAt(this.localTime),northNight);
-    const sky0=airless?AIRLESS_SKY:DAY_SKY.map((v,i)=>NIGHT_SKY[i]+(v-NIGHT_SKY[i])*daylight);
-    const game=airless?undefined:zoneBlend(this.sampleSky(),pf.zone),sky=game?game.fog:sky0;pf.fog=(game?game.horizon:sky).slice(0,3);
+    const ambientDaylight=moonSky?moonSky.daylight:Math.max(daylightAt(this.localTime),northNight);
+    const sky0=airless?AIRLESS_SKY:DAY_SKY.map((v,i)=>NIGHT_SKY[i]+(v-NIGHT_SKY[i])*ambientDaylight);
+    const game=airless?undefined:zoneBlend(resolveAtmosphere(this.sampleSky(),{
+      profile:settings.atmosphereProfile??(this.timelapseState?DUSK_ATMOSPHERE:undefined),
+      lightData:this.lightData,context:{eye:this.view.eye,region:this.manifest?.regions[this.sceneRegion],time:this.localTime},
+      fallbackColor:sky0,daylight:ambientDaylight,
+    }),pf.zone);
+    const sunOverride=game?.sunDirection&&Math.hypot(...game.sunDirection);
+    if(sunOverride>0) {
+      const norm=sunOverride;
+      this.sunLocal=game.sunDirection.map(v=>v/norm);
+      this.localTime=solarTime(this.sunLocal);
+    }
+    const daylight=this.daylight=sunOverride>0?daylightAt(this.localTime):ambientDaylight;
+    const sky=game?game.fog:sky0;pf.fog=(game?game.horizon:sky).slice(0,3);
     this.gameSky=game;
-    const skyFloats=Float32Array.from(game?[...game.fog,1,...game.sun,0,...game.horizon,0,...game.mid,0]:new Array(16).fill(0));
+    const skyFloats=Float32Array.from(game?[...game.fog,1+(game.valleyFog??0),...game.sun,0,...game.horizon,0,...game.mid,0]:new Array(16).fill(0));
     if(this.manifest?.world_bounds){const [mx,mz]=maelstromCentre(this.manifest);skyFloats[7]=mx-origin[0];skyFloats[11]=mz-origin[1];skyFloats[15]=1;}
     const view=Float32Array.of(...this.camera,200000,...right,origin[0]%4096,...up,origin[1]%4096,...look,daylight);
     const distant=settings.horizon?this.horizon.filter(h=>!this.tiles.has(h.near)):[];
@@ -225,15 +237,22 @@ export class WorldRenderer {
       u[base+20]=aspect;u[base+21]=waterTime;
       u[base+22]=body?state[4]:Math.min(1,Math.max(0,(fadeTime-(item.materialSince??fadeTime))/.35));u[base+23]=near;
       if(item.clipInner)u.set(item.clipInner,base+56);u[base+24]=body?0:item.placement[0]-origin[0];u[base+25]=0;
-      u[base+26]=body?0:item.placement[1]-origin[1];u[base+27]=item.cell??-1;
+      u[base+26]=body?0:item.placement[1]-origin[1];u[base+27]=item.cell??-1;u[base+31]=sunOverride>0?1:0;
     }
     const fxIn={...this.fxInput,...this.fxOverride},beam=beamState({throttle:fxIn.throttle,boosting:fxIn.boosting,heat:fxIn.heat,health:fxIn.health});
-const lamps=[],draws=[],selection=this.cameraBlocked?{selected:[],omitted:0}:
+    const closeTimelapse=this.timelapseState&&!this.timelapseState.hideNpcs;
+    const player=closeTimelapse&&this.timelapsePlayer?.pos;
+    const lamps=[],draws=[],selection=this.cameraBlocked?{selected:[],omitted:0}:
       sceneSelection(this.instances.filter(i=>(settings.distant!==false || !i.distant)&&
         (!i.distant||sceneReady(i,this.assets,this.textures))&&
         (!this.timelapseState?.hideNpcs||!i.id.includes(':npc:'))),this.assets,(instance,asset)=>
-        sceneVisible(asset.bounds,this.sceneMatrix(instance,this.manifest.regions[this.sceneRegion],origin),
-          this.camera,right,up,look,aspect),
+        {
+          const m=this.sceneMatrix(instance,this.manifest.regions[this.sceneRegion],origin);
+          return (closeTimelapse&&/:m2:[^:]+$/.test(instance.id)&&!instance.distant&&
+            /grass|fern/i.test(instance.path)&&(Math.hypot(m[12]-this.camera[0],m[13]-this.camera[1],m[14]-this.camera[2])<=128||
+              player&&Math.hypot(m[12]+origin[0]-player[0],m[13]-player[1],m[14]+origin[1]-player[2])<=128)) ||
+            sceneVisible(asset.bounds,m,this.camera,right,up,look,aspect);
+        },
         this.timelapseState?{maxInstances:4096,maxTriangles:4000000,maxDraws:8192}:undefined);
     const append=(asset,instance,m,textures,items,rigid=false)=>{
         if(rigid&&pf.bend>0)m=rigidPodMatrix(m,state,this.view.eye,activeFramedBody(),Array.isArray(rigid)?rigid:undefined);
@@ -265,6 +284,7 @@ const lamps=[],draws=[],selection=this.cameraBlocked?{selected:[],omitted:0}:
           if(rigid&&pf.bend>0){u.fill(0,base,base+3);u[base+60]=0;}
           u[base+16]=aspect;u[base+17]=time;u[base+18]=batch.water?1:0;u[base+19]=near;u.set(m,base+20);
           if(batch.intake&&instance===this.craft?.instance)writeIntakeMatrix(u,base+20,m,batch.intake,this.intakeAngle||0);
+          if(sunOverride>0){u[base+23]=sunDir[0];u[base+27]=sunDir[1];u[base+31]=sunDir[2];}
           const zephrasUntex = item.texture === this.white && this.manifest?.regions?.[this.sceneRegion]?.map === 'Zephras';
           u[base+36]=batch.alphaCutoff||0;u[base+37]=instance.id==='prop:timelapse:player'?(batch.emissive?1:0.55):(batch.emissive&&!zephrasUntex?1:batch.sidn?2+(batch.sidn[0]>>4<<8|batch.sidn[1]>>4<<4|batch.sidn[2]>>4):0);u[base+38]=instance.distant&&!instance.landmark?1:0;
           u[base+39]=distance<128?1:coverage;

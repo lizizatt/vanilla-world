@@ -2,6 +2,33 @@ import {boundsWithin,boundsDistance} from './scene-stream.js';
 
 export const TILE=1600/3;
 
+export function validateMd21Actor(message) {
+  const {md21Bytes,skinBytes,skelBytes,parentSkelBytes,animBuffers}=message;
+  if([md21Bytes,skinBytes,skelBytes,parentSkelBytes,animBuffers].every(b=>b==null))return null;
+  const maxFile=64*1024*1024;
+  const check=(bytes,name,magic)=>{
+    if(!(bytes instanceof Uint8Array)||!bytes.length||bytes.length>maxFile||
+      (magic&&!Array.from(magic).every((c,i)=>bytes[i]===c.charCodeAt(0))))throw Error(`Invalid ${name} for MD21 actor`);
+  };
+  check(md21Bytes,'md21Bytes','MD21');check(skinBytes,'skinBytes','SKIN');
+  if(skelBytes!=null)check(skelBytes,'skelBytes');
+  if(parentSkelBytes!=null)check(parentSkelBytes,'parentSkelBytes');
+  if(animBuffers!=null){
+    if(!Array.isArray(animBuffers))throw Error('Invalid animBuffers for MD21 actor');
+    const seen=new Set();
+    let total=0;
+    for(const entry of animBuffers){
+      const {animId,subAnimId,bytes}=entry??{};
+      const id=`${animId}:${subAnimId}`;
+      if(![animId,subAnimId].every(n=>Number.isInteger(n)&&n>=0&&n<=65535)||seen.has(id))
+        throw Error('Invalid or duplicate MD21 actor animation ID');
+      seen.add(id);check(bytes,'animation bytes');total+=bytes.length;
+      if(total>maxFile)throw Error('MD21 actor animations exceed 64 MiB');
+    }
+  }
+  return {md21Bytes,skinBytes,skelBytes:parentSkelBytes??skelBytes,animBuffers};
+}
+
 export const assetPathOf=(manifest,t)=>`World\\Maps\\${manifest.regions[t.region].map}\\${t.file}`;
 export function tileKeyOf(manifest,index) {
   const t=manifest.tiles[index];

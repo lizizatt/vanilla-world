@@ -174,6 +174,7 @@ export function zoneBlend(game,weight=1) {
   if(!game||weight>=1)return game;
   const g={fog:[.08,.15,.2],sun:[1,.96,.88],horizon:[.55,.7,.8],mid:[.3,.5,.75],cloud:[1,1,1],cloud2:[.55,.6,.7]},out={...game};
   for(const k in g)if(game[k])out[k]=game[k].map((v,i)=>i<3?g[k][i]+(v-g[k][i])*weight:v);
+  if(game.valleyFog!==undefined)out.valleyFog*=weight;
   return out;
 }
 export function sampleSky(r) {

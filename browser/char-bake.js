@@ -17,6 +17,24 @@ export function equipmentKey(eq) {
   return keys.map(k => `${k}:${eq[k]}`).join(',');
 }
 
+export const characterTextureKeys=Object.freeze({skin:'__char_skin__',hair:'__char_hair__',eyes:'__char_eyes__'});
+
+export function batchTexturePath(batch,txid=[]) {
+  const fdid=batch.texFdid||txid[batch.texIndex];
+  return fdid?`wowf\\tex\\${fdid}.blp`:batch.texture;
+}
+
+export function assignBatchTextures(batches,{txid=[],eyeTexIndices=[],eyeTexFdids=[]}={}) {
+  return batches.map(batch=>{
+    const path=batchTexturePath(batch,txid);
+    const fdid=batch.texFdid||txid[batch.texIndex];
+    const {skin,hair,eyes}=characterTextureKeys;
+    const isEye=eyeTexIndices.includes(batch.texIndex)||eyeTexFdids.includes(fdid)||/eyes?|eyeglow/i.test(batch.texture??'');
+    const texture=batch.texType===1?skin:batch.texType===6?hair:isEye?eyes:path;
+    return {...batch,texture};
+  });
+}
+
 export function geosetsForEquipment(eq, gearManifest) {
   const items = gearManifest?.items || {};
   const chest = items[eq[5]];

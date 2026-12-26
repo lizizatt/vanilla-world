@@ -7,6 +7,26 @@ const SKYBOX=/^environments\\stars\\[^:*?"<>|]+\.(mdx|m2)$/i;
 const rgb=value=>[(value>>16&255)/255,(value>>8&255)/255,(value&255)/255];
 const mixed=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
 
+export const DUSK_ATMOSPHERE=Object.freeze({
+  top:Object.freeze([.36,.31,.56]),mid:Object.freeze([.62,.47,.68]),
+  band1:Object.freeze([.78,.56,.68]),band2:Object.freeze([.93,.66,.62]),
+  horizon:Object.freeze([.96,.75,.64]),fog:Object.freeze([.73,.61,.70]),
+  sun:Object.freeze([1,.79,.59]),sunDirection:Object.freeze([-.86,.34,.38]),
+  cloud:Object.freeze([1,.86,.78]),cloud2:Object.freeze([.65,.52,.70]),
+  valleyFog:.72,shadowCrispness:.75,
+});
+
+export function resolveAtmosphere(dbcSky,{profile,lightData,context,fallbackColor,daylight=1}={}) {
+  const light=typeof lightData==='function'?lightData(context):lightData;
+  if(dbcSky&&!profile&&!light)return dbcSky;
+  let base=DUSK_ATMOSPHERE;
+  if(!profile&&!light&&fallbackColor) {
+    base={...base,sunDirection:undefined,shadowCrispness:0};
+    for(const key of ['top','mid','band1','band2','horizon','fog'])base[key]=mixed(fallbackColor,base[key],daylight);
+  }
+  return {...base,...profile,...light};
+}
+
 const lum=c=>.299*c[0]+.587*c[1]+.114*c[2];
 const HOUR_BANDS=['ambient','top','mid','band1','band2','horizon','fog','cloud','cloud2'];
 // Zone lights keep their hue but take the map's global-light brightness for the current hour, so every zone shows the same time of day.

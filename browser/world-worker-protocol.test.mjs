@@ -2,6 +2,38 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {collisionFixture,frameFixture,runInContext} from './world-worker-fixtures.mjs';
 
+test('player-actor dispatch uses native model and parent rig, then falls back to legacy on decode failure',async()=>{
+  const f=collisionFixture(),calls=[];
+  let fail=false;
+  const model=()=>({metadata:()=>JSON.stringify({batches:[],bounds:[]}),vertices:()=>new Float32Array(12),
+    indices:()=>new Uint32Array(3),free(){}});
+  const actor=()=>({vertex_count:()=>1,pose:()=>new Float32Array(12),duration:id=>id+1,free(){}});
+  f.context.wasmTypes={
+    SceneModel:{m2_with_skin:(...args)=>{
+      calls.push(['model',args[1][0]]);
+      if(fail)throw Error('Invalid synthetic MD21 asset');
+      return model();
+    },m2:(_bytes,path)=>{calls.push(['legacy model',path]);return model();}},
+    SceneActor:{create_md21:(_m2,_skin,skel,anims)=>{
+      calls.push(['rig',skel[0],anims[0].animId]);return actor();
+    },create:()=>actor()},
+  };
+  f.context.wowfUrlForPath=()=>null;
+  runInContext("source.read=async()=>Uint8Array.of(1);",f.context);
+  const payload=runInContext(`({action:'player-actor',md21Bytes:Uint8Array.of(77,68,50,49),
+    skinBytes:Uint8Array.of(83,75,73,78),skelBytes:Uint8Array.of(1),parentSkelBytes:Uint8Array.of(2),
+    animBuffers:[{animId:4,subAnimId:0,bytes:Uint8Array.of(3)}]})`,f.context);
+  const result=await f.request(payload);
+  assert.equal(result.md21,true);
+  assert.deepEqual([result.anims.stand,result.anims.walk,result.anims.run],[1,5,6]);
+  assert.deepEqual(calls,[['model',83],['rig',2,4]]);
+  fail=true;
+  const fallback=await f.request(payload);
+  assert.equal(fallback.md21,false);
+  assert.deepEqual(calls.slice(-2),[['model',83],['legacy model',fallback.path]]);
+  await assert.rejects(f.request({...payload,skinBytes:undefined}),/Invalid skinBytes/);
+});
+
 test('invalid orbital controls fail at the worker boundary before physics',async()=>{
   const f=frameFixture();
   await f.dispatch({id:1,action:'frame',dt:.025,throttle:0,steer:0,flags:0,podControl:{active:true,aim:[NaN,0,0,1]}});

@@ -8,9 +8,9 @@ export const shadowHalf=size=>Array.isArray(size)&&size.every(Number.isFinite)
   ?[Math.max(size[0],size[1])/2,Math.min(size[0],size[1])/2]:SHADOW.fallbackHalf;
 
 /** Uniform for the shadow shader; state is the worker telemetry (global x,y,z,yaw,...). */
-export function shadowUniform(view,state,half,near,strength=SHADOW.strength,out=new Float32Array(36)) {
-  const yaw=state[3],n=Math.hypot(...SHADOW.sun),s=SHADOW.sun;
-  out.set([...view.eye,200000,...view.right,view.aspect,...view.up,0,...view.look,0,near,0,0,0,
+export function shadowUniform(view,state,half,near,strength=SHADOW.strength,out=new Float32Array(36),s=SHADOW.sun,crispness=0) {
+  const yaw=state[3],n=Math.hypot(...s);
+  out.set([...view.eye,200000,...view.right,view.aspect,...view.up,0,...view.look,0,near,crispness,0,0,
     state[0],state[1],state[2],strength,-Math.sin(yaw),-Math.cos(yaw),half[0],half[1],s[0]/n,s[1]/n,s[2]/n,SHADOW.maxHeight]);
   return out;
 }
@@ -37,9 +37,9 @@ struct V {@builtin(position) clip:vec4f,@location(0) ndc:vec2f};
   let centre=c.p.xz-c.sun.xz/c.sun.y*hh;
   let o=w.xz-centre;
   let along=dot(o,c.f.xy);let across=o.x*c.f.y-o.y*c.f.x;
-  let soft=1.0+hh*.03;
+  let soft=1.0+hh*mix(.03,.008,c.near.y);
   let e=length(vec2f(along/(c.f.z*1.1),across/(c.f.w*1.1)))/soft;
-  let a=(1.0-smoothstep(.35,1.0+hh*.01,e))*c.p.w*(1.0-smoothstep(0.0,c.sun.w,hh))/soft;
+  let a=(1.0-smoothstep(mix(.35,.88,c.near.y),1.0+hh*.01,e))*c.p.w*(1.0-smoothstep(0.0,c.sun.w,hh))/soft;
   if(a<.004){discard;}
   return vec4f(0,0,0,a);
 }`;

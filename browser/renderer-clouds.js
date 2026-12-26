@@ -4,7 +4,10 @@ import {sunDirection,cloudShaderHigh,cloudUniform,bakeCloudNoise,CLOUD_NOISE_SIZ
 
 export function drawShadow(r,pass,state,near) {
   const sh=sunShadow(r.sunLocal??sunDirection(r.timeOfDay));
-  r.device.queue.writeBuffer(r.shadowBuffer,0,shadowUniform(r.view,state,shadowHalf(r.craft?.size),near,sh.strength,undefined,sh.sun));
+  const player=r.timelapseState&&!r.timelapseState.hideNpcs?r.timelapsePlayer:undefined;
+  const caster=player?[...player.pos,player.yaw]:state;
+  r.device.queue.writeBuffer(r.shadowBuffer,0,shadowUniform(r.view,caster,shadowHalf((player?.craft??r.craft)?.size),
+    near,sh.strength,undefined,sh.sun,r.gameSky?.shadowCrispness));
   pass.setPipeline(r.shadowPipeline);pass.setBindGroup(0,r.shadowGroup);pass.draw(3);
 }
 // High tier (opt-in): built on first use so the noise bake and shader compile cost nothing for Standard.

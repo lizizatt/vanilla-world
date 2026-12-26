@@ -6,14 +6,76 @@ import {SkyService} from './sky.js';
 import {WorldMapService} from './worldmap.js';
 import {HudArtService} from './hud-art.js';
 import {ItemIconService} from './item-icons.js';
+import {wowfUrlForPath} from './wowf-source.js';
 import {ready,source,world,manifest,timings,postFrameVisuals,openWorld,runFrame,restoreWorld,resetWorld,retryWorld,precacheTerrain,setReplayMode,
   requireWorld,setPopulation,setActorsOn,setWavesOn,waveMask,shoreRows,setMemoryBudget,stopLoadingArt,farAck,farReject,snapshot,settleAfterAction,rebindRenderer,
   finishFrame,scheduleTerrainMaterials,sceneFault} from './world-engine.js';
-import {formatError,focusRegionOf,validateHop,validateSampleTime,validateParkedPose,validateTuning} from './world-worker-logic.js';
+import {formatError,focusRegionOf,validateHop,validateSampleTime,validateParkedPose,validateTuning,validateMd21Actor} from './world-worker-logic.js';
 import {pod} from './world-engine.js';
 import {validatePodControl} from './pod-attitude.js';
 
 let music,sky,worldMap,hudArt,itemIcons,playerActor;
+
+const legacyPlayerPaths=[
+  'Creature\\HighElf\\HighElfFemale_Mage.m2',
+  'Character\\NightElf\\Female\\NightElfFemale.m2',
+  'Character\\Human\\Female\\HumanFemale.m2',
+];
+async function loadPlayerActor(message) {
+  const native=validateMd21Actor(message);
+  const skins=Array.isArray(message.skins)?JSON.stringify(message.skins):'[]';
+  const geosets=Array.isArray(message.geosets)?JSON.stringify(message.geosets):null;
+  const read=path=>source.read(path,{background:false});
+  const candidates=native?[[String(message.path??'wowf\\m2\\skyelf_female.m2'),native],
+    ...legacyPlayerPaths.map(path=>[path,null])]:
+    (message.path?[String(message.path)]:legacyPlayerPaths).map(path=>[path,null]);
+  for(const [path,files] of candidates){
+    let model,actor;
+    try{
+      const bytes=files?.md21Bytes??await read(path);
+      model=files?wasmTypes.SceneModel.m2_with_skin(bytes,files.skinBytes,path,skins,geosets):
+        wasmTypes.SceneModel.m2(bytes,path,skins,native?null:geosets);
+      const {batches,bounds}=JSON.parse(model.metadata());
+      const asset={vertices:model.vertices(),indices:model.indices(),batches};
+      try{
+        actor=files?wasmTypes.SceneActor.create_md21(bytes,files.skinBytes,files.skelBytes,files.animBuffers,path,skins,geosets):
+          wasmTypes.SceneActor.create(bytes,path,skins,native?null:geosets);
+        if(actor.vertex_count()*12!==asset.vertices.length)throw Error('Actor geometry does not match its rig');
+        asset.vertices=actor.pose(0,0);
+      }catch(error){
+        actor?.free();actor=null;
+        if(files)throw error;
+      }
+      const anims={};
+      for(const [name,id] of Object.entries({stand:0,walk:4,run:5,swimIdle:41,swim:42,mount:91}))
+        anims[name]=actor?.duration(id)??0;
+      const keys=new Set(batches.map(b=>b.texture?.replaceAll('/','\\').toLowerCase()).filter(Boolean));
+      if(files){
+        for(const {texFdid} of batches)if(texFdid)keys.add(`wowf\\tex\\${texFdid}.blp`);
+        for(const part of ['skin','hair','eyes'])keys.add(`wowf\\tex\\skyelf_${part}.blp`);
+      }
+      const textures=[];
+      for(const key of keys){
+        try{
+          const url=files&&wowfUrlForPath(key);
+          let bytes;
+          if(url){
+            const res=await fetch(url);
+            if(!res.ok)continue;
+            bytes=new Uint8Array(await res.arrayBuffer());
+          }else bytes=await read(key);
+          const tex=new wasmTypes.SceneTexture(bytes);
+          try{textures.push({key,...JSON.parse(tex.metadata()),rgba:tex.rgba()});}finally{tex.free();}
+        }catch{}
+      }
+      playerActor?.actor?.free();
+      playerActor={actor,path};
+      return {path,asset,textures,bounds,anims,skyElf:!!files||path.includes('skyelf_female'),md21:!!files};
+    }catch{actor?.free();}
+    finally{model?.free();}
+  }
+  return null;
+}
 
 // Messages that must never wait behind the serialized world queue; returns true when consumed.
 export function routeImmediate(data) {
@@ -95,47 +157,7 @@ export async function handle(message) {
     }
     return [];
   }
-  if(message.action==='player-actor'){
-    const candidates=message.path?[String(message.path)]:[
-      'Creature\\HighElf\\HighElfFemale_Mage.m2',
-      'Character\\NightElf\\Female\\NightElfFemale.m2',
-      'Character\\Human\\Female\\HumanFemale.m2',
-    ];
-    const skins=Array.isArray(message.skins)?JSON.stringify(message.skins):'[]';
-    const geosets=Array.isArray(message.geosets)?JSON.stringify(message.geosets):null;
-    for(const p of candidates){
-      try{
-        const bytes=await source.read(p,{background:false});
-        const model=wasmTypes.SceneModel.m2(bytes,p,skins,geosets);
-        const posed=JSON.parse(model.metadata());
-        let asset;
-        try{asset={vertices:model.vertices(),indices:model.indices(),batches:posed.batches};}finally{model.free();}
-        const textures=[];
-        for(const key of new Set(asset.batches.map(b=>b.texture&&b.texture.replaceAll('/','\\').toLowerCase()).filter(Boolean))){
-          try{
-            const tex=new wasmTypes.SceneTexture(await source.read(key,{background:false}));
-            try{textures.push({key,...JSON.parse(tex.metadata()),rgba:tex.rgba()});}finally{tex.free();}
-          }catch{}
-        }
-        playerActor?.actor?.free();
-        let actor=null,anims={stand:0,walk:0,run:0,swimIdle:0,swim:0,mount:0};
-        try{
-          actor=wasmTypes.SceneActor.create(bytes,p,skins,geosets);
-          anims={
-            stand:actor.duration(0),
-            walk:actor.duration(4),
-            run:actor.duration(5),
-            swimIdle:actor.duration(41),
-            swim:actor.duration(42),
-            mount:actor.duration(91),
-          };
-        }catch{}
-        playerActor={actor,path:p,vertexCount:actor?actor.vertex_count():0,anims};
-        return {path:p,asset,textures,bounds:posed.bounds,anims,skyElf:p.includes('skyelf_female')};
-      }catch{}
-    }
-    return null;
-  }
+  if(message.action==='player-actor')return loadPlayerActor(message);
   if(message.action==='player-actor-pose'){
     if(!playerActor?.actor)return null;
     const animId=Number(message.animId)||0,t=Number(message.time)||0;

@@ -2,7 +2,7 @@ import {fromEuler} from './orient.js';
 import {wrapAngle} from './math.js';
 import {activeBody,activeFramedBody} from './body-shaders.js';
 import {parseTimelapse, sampleTimelapse, trackInfo, instanceName, formatPlayed, formatMoney, RARITY_COLORS, computeTrailTiles, firstMovementTime} from './timelapse-data.js';
-import {equipmentAt, equipmentKey, geosetsForEquipment, bakeCharacterSkin} from './char-bake.js';
+import {equipmentAt, equipmentKey, geosetsForEquipment, bakeCharacterSkin, assignBatchTextures, batchTexturePath, characterTextureKeys} from './char-bake.js';
 import {sampleGround, sampleHeightAt, trailAltitude} from './renderer-timelapse.js';
 
 export const SPEED_PRESETS = [1, 5, 10, 25, 50, 100, 300, 1000, 3000, 6000, 12000];
@@ -18,6 +18,50 @@ export function zoomToDistance(zoom) {
 }
 const CALLOUT_MILESTONES = new Set(['LevelUp', 'BossKill', 'PlayerDeath', 'ZoneFirstVisit']);
 const ITEM_MILESTONES = new Set(['FirstEquippedItem', 'FirstAcquiredItem']);
+
+async function loadSkyElfFiles(native) {
+  const read=async (fdid,ext)=>{
+    if(!Number.isSafeInteger(fdid)||fdid<=0)throw Error(`Invalid Sky Elf ${ext} file ID`);
+    const res=await fetch(`./wowf/m2/${fdid}.${ext}`);
+    if(!res.ok)throw Error(`Sky Elf ${ext} unavailable`);
+    return new Uint8Array(await res.arrayBuffer());
+  };
+  const [md21Bytes,skinBytes,skelBytes,parentSkelBytes,animBuffers]=await Promise.all([
+    read(native.model,'m2'),read(native.skin,'skin'),
+    native.skel&&read(native.skel,'skel'),native.parentSkel&&read(native.parentSkel,'skel'),
+    Promise.all((native.anims??[]).map(async ({animId,subAnimId,fdid})=>{
+      const bytes=await read(fdid,'anim').catch(()=>null);
+      return bytes&&{animId,subAnimId,bytes};
+    })),
+  ]);
+  return {md21Bytes,skinBytes,skelBytes:skelBytes||undefined,parentSkelBytes:parentSkelBytes||undefined,
+    animBuffers:animBuffers.filter(Boolean)};
+}
+
+function bindSkyElfTextures(asset,textures,eq,gearManifest) {
+  const options=gearManifest?.skyElfNative;
+  const {skin,hair,eyes}=characterTextureKeys;
+  const available=new Map(textures.map(t=>[t.key,t]));
+  const find=(part,batch)=>available.get(`wowf\\tex\\skyelf_${part}.blp`)??(batch&&
+    available.get(batchTexturePath(batch,options?.txid)?.replaceAll('/','\\').toLowerCase()));
+  const assigned=assignBatchTextures(asset.batches,options);
+  const partBatch=key=>asset.batches[assigned.findIndex(b=>b.texture===key)];
+  const baseSkin=find('skin',partBatch(skin));
+  if(partBatch(skin))available.set(skin,{key:skin,width:512,height:512,rgba:bakeCharacterSkin(eq,gearManifest,512,512,baseSkin)});
+  if(partBatch(hair)){
+    const texture=find('hair',partBatch(hair))??{width:1,height:1,rgba:Uint8Array.of(219,193,153,255)};
+    available.set(hair,{...texture,key:hair});
+  }
+  const eyeTexture=find('eyes',partBatch(eyes));
+  if(eyeTexture)available.set(eyes,{...eyeTexture,key:eyes});
+  asset.batches=assigned.map((batch,i)=>{
+    if(available.has(batch.texture?.replaceAll('/','\\').toLowerCase()))return batch;
+    const original=asset.batches[i],path=batchTexturePath(original,options?.txid);
+    return {...batch,texture:available.has(path?.replaceAll('/','\\').toLowerCase())?path:original.texture};
+  });
+  const used=new Set(asset.batches.map(b=>b.texture?.replaceAll('/','\\').toLowerCase()));
+  return {baseSkin,textures:[...available.values()].filter(t=>used.has(t.key))};
+}
 
 function projectToScreen(worldPos, renderer) {
   const view = renderer?.view;
@@ -141,17 +185,19 @@ export function installTimelapse(app) {
       try {
         const eq = equipmentAt(this.data?.gearChanges, this.currentTime);
         const skins = ['HighElfFemaleMage', 'HighElfFemaleHairSkin'];
-        const res = await app.client.request('player-actor', {
-          path: 'Creature\\HighElf\\HighElfFemale_Mage.m2',
-          skins,
-        });
+        const native=this.gearManifest?.skyElfNative;
+        const files=native&&await loadSkyElfFiles(native).catch(()=>null);
+        const res = await app.client.request('player-actor', files
+          ?{...files,geosets:native.geosets??geosetsForEquipment(eq,this.gearManifest),skins}
+          :{skins});
         if (!res?.asset || !app.renderer) return;
-        const textures = [...(res.textures || [])];
-        res.asset.batches = res.asset.batches.filter(b =>
-          (b.blend === 'opaque' && !b.noDepthWrite) || b.blend === 'alphaKey'
-        );
-        for (const b of res.asset.batches) {
-          b.emissive = false;
+        let textures = [...(res.textures || [])];
+        if(res.md21)({baseSkin:this.baseSkin,textures}=bindSkyElfTextures(res.asset,textures,eq,this.gearManifest));
+        else {
+          res.asset.batches = res.asset.batches.filter(b =>
+            (b.blend === 'opaque' && !b.noDepthWrite) || b.blend === 'alphaKey'
+          );
+          for (const b of res.asset.batches) b.emissive = false;
         }
         const craft = app.renderer.buildCraft({
           asset: res.asset,
@@ -589,11 +635,13 @@ export function installTimelapse(app) {
         else if (vel > 0.5 && anims.walk > 0) animId = 4;
 
         const nowMs = this.now();
-        if (!this.playerPosePending && (animId !== this.playerAnimId || nowMs - this.playerPoseAt >= 33)) {
+        const duration=anims[{0:'stand',4:'walk',5:'run',41:'swimIdle',42:'swim',91:'mount'}[animId]];
+        if (duration > 0 && !this.playerPosePending && (animId !== this.playerAnimId || nowMs - this.playerPoseAt >= 33)) {
           this.playerPosePending = true;
+          if(animId!==this.playerAnimId||this.playerAnimStartedAt===undefined)this.playerAnimStartedAt=nowMs;
           this.playerAnimId = animId;
           this.playerPoseAt = nowMs;
-          const animTime = (nowMs / 1000);
+          const animTime = Math.max(0,nowMs-this.playerAnimStartedAt)/1000%duration;
           void app.client?.request?.('player-actor-pose', {animId, time: animTime}).then(res => {
             this.playerPosePending = false;
             const buf = app.renderer?.timelapsePlayer?.craft?.asset?.vertices;

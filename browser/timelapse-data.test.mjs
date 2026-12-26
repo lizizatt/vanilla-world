@@ -1,8 +1,48 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseTimelapse, sampleTimelapse, wowToRender, DEFAULT_OFFSETS, formatPlayed, formatMoney, computeTrailTiles, firstMovementTime} from './timelapse-data.js';
-import {equipmentAt, geosetsForEquipment, bakeCharacterSkin} from './char-bake.js';
+import {equipmentAt, geosetsForEquipment, bakeCharacterSkin, assignBatchTextures} from './char-bake.js';
 import {drawTimelapse} from './renderer-timelapse.js';
+import {DUSK_ATMOSPHERE, resolveAtmosphere, skyUniform} from './sky.js';
+
+test('native batch textures use replaceable slots and authored TXID metadata, not index counts', () => {
+  const batches = [
+    {texType:1,indexCount:6,texFdid:12},
+    {texType:6,indexCount:6,texFdid:13},
+    {texType:0,indexCount:6,texIndex:2,texFdid:14},
+    {texType:0,indexCount:6,texIndex:3,texFdid:15},
+    {texType:0,indexCount:6,texIndex:4},
+    {texType:0,indexCount:6,texIndex:5,texture:'embedded.blp'},
+  ];
+  const result = assignBatchTextures(batches,{eyeTexIndices:[2],txid:[0,0,0,99,16]});
+  assert.deepEqual(result.map(b=>b.texture),[
+    '__char_skin__','__char_hair__','__char_eyes__','wowf\\tex\\15.blp','wowf\\tex\\16.blp','embedded.blp',
+  ]);
+  assert.equal(batches[0].texture,undefined);
+  assert.deepEqual(assignBatchTextures([]),[]);
+  assert.equal(assignBatchTextures([{}])[0].texture,undefined);
+});
+
+test('dusk atmosphere has complete sky uniforms, valley fog and an optional LightData override', () => {
+  const dusk=resolveAtmosphere();
+  const view={look:[0,0,1],right:[1,0,0],up:[0,1,0],aspect:1};
+  assert.deepEqual(dusk,DUSK_ATMOSPHERE);
+  assert.ok(dusk.top[2]>dusk.top[0]&&dusk.horizon[0]>dusk.horizon[2]);
+  assert.ok(dusk.valleyFog>0&&dusk.valleyFog<1&&dusk.sunDirection[1]>0);
+  assert.equal(skyUniform(view,dusk).length,36);
+  const dbc={fog:[.1,.2,.3]};
+  assert.equal(resolveAtmosphere(dbc,{lightData:()=>undefined}),dbc);
+  const context={time:2088};
+  const lightData=given=>{
+    assert.equal(given,context);
+    return {fog:[.8,.7,.6],valleyFog:0};
+  };
+  assert.deepEqual(resolveAtmosphere(dbc,{profile:{valleyFog:.8},lightData,context}),
+    {...DUSK_ATMOSPHERE,fog:[.8,.7,.6],valleyFog:0});
+  const night=resolveAtmosphere(undefined,{fallbackColor:[0,0,0],daylight:0});
+  assert.deepEqual(night.horizon,[0,0,0]);
+  assert.equal(night.sunDirection,undefined);
+});
 
 test('Zephras draws at most one fallback, and only without resident terrain', () => {
   for (const [resident, real, synthetic, expected] of [
