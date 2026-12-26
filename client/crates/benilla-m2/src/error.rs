@@ -4,15 +4,24 @@
 #[derive(Debug)]
 pub enum Error {
     NotMd20,
+    NotSkin,
     UnsupportedVersion(u32),
+    InvalidChunk([u8; 4]),
     Truncated,
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::NotMd20 => write!(f, "not an MD20 model"),
+            Error::NotMd20 => write!(f, "not an MD20 or MD21 model"),
+            Error::NotSkin => write!(f, "not a SKIN profile"),
             Error::UnsupportedVersion(v) => {
-                write!(f, "unsupported M2 version {v} (expected 256..=263)")
+                write!(
+                    f,
+                    "unsupported M2 version {v} (expected 256..=263 or >= 272)"
+                )
+            }
+            Error::InvalidChunk(magic) => {
+                write!(f, "invalid M2 chunk {}", String::from_utf8_lossy(magic))
             }
             Error::Truncated => write!(f, "truncated M2"),
         }

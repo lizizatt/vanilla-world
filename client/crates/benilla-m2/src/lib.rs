@@ -1,5 +1,4 @@
-//! An M2 (MD20) model reader for WoW 1.12.1. Vanilla models are MD20 version 256 or 257: a header
-//! of `M2Array`s (`count`, file `offset`), the arrays they name, and the embedded skin profiles.
+//! An M2 model reader for legacy MD20 and chunked MD21 models.
 //! Particle emitters and lights are not read here; benilla-formats reads them from the raw bytes.
 
 mod error;
@@ -9,9 +8,9 @@ mod track;
 
 pub use error::Error;
 pub use model::{
-    M2ArrayString, M2Attachment, M2BlendMode, M2Bone, M2BoneFlags, M2Camera, M2EventMarker,
-    M2Format, M2Header, M2Material, M2Model, M2PlayableAnim, M2RawData, M2RenderFlags, M2Texture,
-    M2TextureTransform, M2TextureType, M2Vertex, C2, C3,
+    M2AnimFileId, M2ArrayString, M2Attachment, M2BlendMode, M2Bone, M2BoneFlags, M2Camera,
+    M2EventMarker, M2Format, M2Header, M2Material, M2Model, M2PlayableAnim, M2RawData,
+    M2RenderFlags, M2Texture, M2TextureTransform, M2TextureType, M2Vertex, C2, C3,
 };
 pub use skin::{Skin, SkinBatch, SkinSection};
 pub use track::{
@@ -25,7 +24,10 @@ use std::io::Cursor;
 use benilla_bytes::{capped, ByteExt};
 
 use error::Result;
-use track::{track_fix16, track_quat, track_spline_f32, track_spline_vec3, track_vec3_timed};
+use track::{
+    track_bone_rotation, track_fix16, track_quat, track_spline_f32, track_spline_vec3,
+    track_vec3_timed,
+};
 
 /// A `C3Vector` (3×f32) at `o`.
 fn rd_c3(b: &[u8], o: usize) -> Option<C3> {
@@ -36,18 +38,75 @@ fn rd_c3(b: &[u8], o: usize) -> Option<C3> {
     })
 }
 
-/// Parse an MD20 model; the cursor's position is ignored.
+#[derive(Default)]
+struct CompanionIds {
+    sfid: Vec<u32>,
+    txid: Vec<u32>,
+    afid: Vec<M2AnimFileId>,
+    skid: Option<u32>,
+}
+
+fn split_md21(mut bytes: &[u8]) -> Result<(&[u8], CompanionIds)> {
+    let mut ids = CompanionIds::default();
+    let mut model = None;
+    while !bytes.is_empty() {
+        let magic = bytes.first_chunk::<4>().copied().ok_or(Error::Truncated)?;
+        let size = bytes.u32_at(4).ok_or(Error::Truncated)? as usize;
+        let payload = bytes.bytes_at(8, size).ok_or(Error::Truncated)?;
+        match &magic {
+            b"MD21" if model.is_none() => model = Some(payload),
+            b"SFID" | b"TXID" if size.is_multiple_of(4) => {
+                let dst = if &magic == b"SFID" {
+                    &mut ids.sfid
+                } else {
+                    &mut ids.txid
+                };
+                dst.extend(
+                    payload
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(u32::from_le_bytes),
+                );
+            }
+            b"AFID" if size.is_multiple_of(8) => {
+                ids.afid
+                    .extend(payload.as_chunks::<8>().0.iter().map(|entry| M2AnimFileId {
+                        anim_id: entry.u16_at(0).unwrap(),
+                        sub_anim_id: entry.u16_at(2).unwrap(),
+                        fdid: entry.u32_at(4).unwrap(),
+                    }));
+            }
+            b"SKID" if size == 4 => ids.skid = payload.u32_at(0),
+            b"MD21" | b"SFID" | b"TXID" | b"AFID" | b"SKID" => {
+                return Err(Error::InvalidChunk(magic));
+            }
+            _ => {}
+        }
+        bytes = &bytes[8 + size..];
+    }
+    Ok((model.ok_or(Error::Truncated)?, ids))
+}
+
+/// Parse an MD20 or MD21 model; the cursor's position is ignored.
 pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
-    let b: &[u8] = cursor.get_ref();
+    let is_md21 = cursor.get_ref().starts_with(b"MD21");
+    let (b, ids) = if is_md21 {
+        split_md21(cursor.get_ref())?
+    } else {
+        (*cursor.get_ref(), CompanionIds::default())
+    };
     if b.len() < 8 || &b[0..4] != b"MD20" {
         return Err(Error::NotMd20);
     }
     let version = b.u32_at(4).ok_or(Error::Truncated)?;
-    if !(256..=263).contains(&version) {
+    let v272 = version >= 272;
+    if !v272 && (is_md21 || !(256..=263).contains(&version)) {
         return Err(Error::UnsupportedVersion(version));
     }
 
-    // Walk the header's `(count, offset)` M2Arrays, 8 bytes each, pre-Wrath layout.
+    // Header M2Arrays are relative to the MD20 header, including inside an MD21 chunk.
     let arr = |p: usize| -> Result<(u32, u32)> {
         Ok((
             b.u32_at(p).ok_or(Error::Truncated)?,
@@ -65,8 +124,8 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
     // AnimationLookup (`+0x24`), which the reference's ownership test `0x711960` reads.
     let animation_lookup_arr = arr(p)?;
     p += 8;
-    // PlayableAnimationLookup (`+0x2c`): pre-Wrath only, as is every version admitted above.
-    let playable_animation_lookup_arr = if (256..=263).contains(&version) {
+    // PlayableAnimationLookup (`+0x2c`): pre-Wrath only.
+    let playable_animation_lookup_arr = if !v272 {
         let v = arr(p)?;
         p += 8;
         v
@@ -79,13 +138,14 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
     p += 8;
     let vertices = arr(p)?;
     p += 8;
-    let views = if version <= 263 {
+    let (views, num_skin_profiles) = if !v272 {
         let v = arr(p)?;
         p += 8;
-        v
+        (v, v.0)
     } else {
+        let count = b.u32_at(p).ok_or(Error::Truncated)?;
         p += 4;
-        (0, 0)
+        ((0, 0), count)
     };
     let colors_arr = arr(p)?; // header 0x54: M2Color[] (colour + alpha tracks)
     p += 8;
@@ -93,7 +153,7 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
     p += 8;
     let transparency_arr = arr(p)?; // header 0x64: M2TextureWeight[] (weight tracks)
     p += 8;
-    if version <= 263 {
+    if !v272 {
         p += 8; // texture_flipbooks (pre-Wrath)
     }
     let tex_anim_arr = arr(p)?; // header 0x74: M2TextureTransform[] (3 UV-animation tracks each)
@@ -152,7 +212,8 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
     // header 0x114: the animation events (`$CSL`, `$BWR`, `$SND`…); only their positions are read.
     let events = arr(p)?;
     // The follow camera's pivot height (`0x50cbc0`): attachment id 17's model-space Z.
-    let pivot_attach_z = attachment_z(b, 17, attachments, attach_lookup);
+    let attachment_stride = if v272 { 40 } else { 48 };
+    let pivot_attach_z = attachment_z(b, 17, attachments, attach_lookup, attachment_stride);
 
     // --- read the arrays we keep ---
     let get = |start: usize, len: usize| -> Result<&[u8]> {
@@ -197,6 +258,7 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
             wrap_x: tflags & 0x1 != 0,
             wrap_y: tflags & 0x2 != 0,
             filename: M2ArrayString { string },
+            fdid: ids.txid.get(i).copied().unwrap_or(0),
         });
     }
 
@@ -211,13 +273,16 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
         });
     }
 
-    // Bones: 108 bytes in v256: key bone i32, flags u32, parent i16, submesh u16 (no boneNameCRC in
-    // vanilla), three 28-byte tracks, pivot C3 @96. The reference zeroes a NaN pivot component.
+    let track_stride = if v272 { 20 } else { 28 };
+    let bone_tracks = if v272 { 16 } else { 12 };
+    let bone_pivot = bone_tracks + 3 * track_stride;
+    let bone_stride = bone_pivot + 12;
     let bones_avail = b.len().saturating_sub(bones.1 as usize);
-    let mut bone_list = Vec::with_capacity(capped(bones.0 as usize, 108, bones_avail));
+    let mut bone_list = Vec::with_capacity(capped(bones.0 as usize, bone_stride, bones_avail));
     for i in 0..bones.0 as usize {
-        let bn = get(bones.1 as usize + i * 108, 108)?;
-        let mut pivot = rd_c3(bn, 96).ok_or(Error::Truncated)?;
+        let base = bones.1 as usize + i * bone_stride;
+        let bn = get(base, bone_stride)?;
+        let mut pivot = rd_c3(bn, bone_pivot).ok_or(Error::Truncated)?;
         if pivot.x.is_nan() {
             pivot.x = 0.0;
         }
@@ -231,25 +296,41 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
             key_bone: bn.u32_at(0).ok_or(Error::Truncated)? as i32 as i16,
             flags: M2BoneFlags(bn.u32_at(4).ok_or(Error::Truncated)?),
             parent: bn.u16_at(8).ok_or(Error::Truncated)? as i16,
+            submesh: bn.u16_at(10).ok_or(Error::Truncated)?,
+            bone_name_crc: if v272 {
+                bn.u32_at(12).ok_or(Error::Truncated)?
+            } else {
+                0
+            },
+            translation: track_vec3_timed(b, base + bone_tracks, v272),
+            rotation: track_bone_rotation(b, base + bone_tracks + track_stride, v272),
+            scaling: track_vec3_timed(b, base + bone_tracks + 2 * track_stride, v272),
             pivot,
         });
     }
 
-    // Attachments: 48 bytes (id, bone, position C3 @8, a skipped track). A record whose id or bone
+    // Attachments: id, bone, position C3 @8, and a skipped track. A record whose id or bone
     // overflows `u16`, or whose bone is out of range, is dropped; real ids stop at 36.
     let att_count = attachments.0 as usize;
     let att_avail = b.len().saturating_sub(attachments.1 as usize);
     // The table must fit the file first: `emitted_at` below is sized from the raw count.
-    if capped(att_count, 48, att_avail) < att_count {
+    if capped(att_count, attachment_stride, att_avail) < att_count {
         return Err(Error::Truncated);
     }
     let mut attachment_list = Vec::with_capacity(att_count);
     // AttachLookup indexes the file's records; a dropped one shifts ours, so map file to emitted.
     let mut emitted_at = vec![0xffffu16; att_count]; // proven to fit above
     for (i, emitted) in emitted_at.iter_mut().enumerate() {
-        let a = get(attachments.1 as usize + i * 48, 48)?;
+        let a = get(
+            attachments.1 as usize + i * attachment_stride,
+            attachment_stride,
+        )?;
         let id = a.u32_at(0).ok_or(Error::Truncated)?;
-        let bone = a.u32_at(4).ok_or(Error::Truncated)?;
+        let bone = if v272 {
+            u32::from(a.u16_at(4).ok_or(Error::Truncated)?)
+        } else {
+            a.u32_at(4).ok_or(Error::Truncated)?
+        };
         let position = rd_c3(a, 8).ok_or(Error::Truncated)?;
         let (Ok(id), Ok(bone)) = (u16::try_from(id), u16::try_from(bone)) else {
             continue;
@@ -277,12 +358,12 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
         attach_lookup_list.push(emitted_at.get(raw as usize).copied().unwrap_or(0xffff));
     }
 
-    // Event markers: 44 bytes (4CC, data u32, bone u32 @8, position C3 @12, a skipped 20-byte
-    // track), dropped like attachments, kept in file order.
+    // Event markers: 4CC, data, bone @8, position @12, and a skipped timestamp-only track.
+    let event_stride = if v272 { 36 } else { 44 };
     let ev_avail = b.len().saturating_sub(events.1 as usize);
-    let mut event_markers = Vec::with_capacity(capped(events.0 as usize, 44, ev_avail));
+    let mut event_markers = Vec::with_capacity(capped(events.0 as usize, event_stride, ev_avail));
     for i in 0..events.0 as usize {
-        let e = get(events.1 as usize + i * 44, 44)?;
+        let e = get(events.1 as usize + i * event_stride, event_stride)?;
         let ident = [e[0], e[1], e[2], e[3]];
         let bone = e.u32_at(8).ok_or(Error::Truncated)?;
         let position = rd_c3(e, 12).ok_or(Error::Truncated)?;
@@ -341,22 +422,31 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
         );
     }
 
-    // M2Color (stride 0x38): an RGB track @ +0x00 and a fix16 alpha track @ +0x1c. M2TextureWeight
-    // (stride 0x1c): one weight track. An out-of-range track reads as no keys, so these loops run
+    // M2Color has an RGB track and a fix16 alpha track; M2TextureWeight has one weight track.
+    // An out-of-range track reads as no keys, so these loops run
     // over the records the file holds, never the raw count.
     let colors_avail = b.len().saturating_sub(colors_arr.1 as usize);
-    let colors_cap = capped(colors_arr.0 as usize, 0x38, colors_avail);
+    let colors_cap = capped(colors_arr.0 as usize, 2 * track_stride, colors_avail);
     let mut color_alpha_tracks = Vec::with_capacity(colors_cap);
     let mut color_rgb_tracks = Vec::with_capacity(colors_cap);
     for i in 0..colors_cap {
-        color_alpha_tracks.push(track_fix16(b, colors_arr.1 as usize + i * 0x38 + 0x1c));
-        color_rgb_tracks.push(track_vec3_timed(b, colors_arr.1 as usize + i * 0x38));
+        let base = colors_arr.1 as usize + i * 2 * track_stride;
+        color_alpha_tracks.push(track_fix16(b, base + track_stride, v272));
+        color_rgb_tracks.push(track_vec3_timed(b, base, v272));
     }
     let transparency_avail = b.len().saturating_sub(transparency_arr.1 as usize);
-    let transparency_cap = capped(transparency_arr.0 as usize, 0x1c, transparency_avail);
+    let transparency_cap = capped(
+        transparency_arr.0 as usize,
+        track_stride,
+        transparency_avail,
+    );
     let mut transparency_tracks = Vec::with_capacity(transparency_cap);
     for i in 0..transparency_cap {
-        transparency_tracks.push(track_fix16(b, transparency_arr.1 as usize + i * 0x1c));
+        transparency_tracks.push(track_fix16(
+            b,
+            transparency_arr.1 as usize + i * track_stride,
+            v272,
+        ));
     }
     let tulookup_avail = b.len().saturating_sub(texture_unit_lookup_arr.1 as usize);
     let mut texture_unit_lookup = Vec::with_capacity(capped(
@@ -382,17 +472,16 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
         );
     }
 
-    // M2TextureTransform (stride 0x54): translation @+0x00, rotation @+0x1c, scaling @+0x38
-    // (`0x70ebd0`), bounded by the file like the colour tracks.
+    // M2TextureTransform: translation, rotation, scaling.
     let ttf_avail = b.len().saturating_sub(tex_anim_arr.1 as usize);
-    let ttf_cap = capped(tex_anim_arr.0 as usize, 0x54, ttf_avail);
+    let ttf_cap = capped(tex_anim_arr.0 as usize, 3 * track_stride, ttf_avail);
     let mut texture_transforms = Vec::with_capacity(ttf_cap);
     for i in 0..ttf_cap {
-        let base = tex_anim_arr.1 as usize + i * 0x54;
+        let base = tex_anim_arr.1 as usize + i * 3 * track_stride;
         texture_transforms.push(M2TextureTransform {
-            translation: track_vec3_timed(b, base),
-            rotation: track_quat(b, base + 0x1c),
-            scaling: track_vec3_timed(b, base + 0x38),
+            translation: track_vec3_timed(b, base, v272),
+            rotation: track_quat(b, base + track_stride, v272),
+            scaling: track_vec3_timed(b, base + 2 * track_stride, v272),
         });
     }
     let talookup_avail = b.len().saturating_sub(tex_anim_lookup_arr.1 as usize);
@@ -434,6 +523,12 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
 
     Ok(M2Format {
         model: M2Model {
+            is_md21,
+            sfid: ids.sfid,
+            txid: ids.txid,
+            afid: ids.afid,
+            skid: ids.skid,
+            num_skin_profiles,
             vertices: verts,
             textures: texs,
             materials: mats,
@@ -446,8 +541,12 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
             texture_transform_lookup,
             global_sequences,
             bones: bone_list,
-            cameras: parse_cameras(b),
-            camera_lookup: parse_camera_lookup(b),
+            cameras: if v272 { Vec::new() } else { parse_cameras(b) },
+            camera_lookup: if v272 {
+                Vec::new()
+            } else {
+                parse_camera_lookup(b)
+            },
             raw_data: M2RawData {
                 texture_lookup_table: tlt,
                 bounding_triangles: bt_bytes,
@@ -471,6 +570,19 @@ pub fn parse_m2(cursor: &mut Cursor<&[u8]>) -> Result<M2Format> {
             version,
         },
     })
+}
+
+/// Locate the MD20 header and its offset base inside either container.
+pub fn m2_payload(bytes: &[u8]) -> Result<&[u8]> {
+    if bytes.starts_with(b"MD21") {
+        let size = bytes.u32_at(4).ok_or(Error::Truncated)? as usize;
+        return bytes.bytes_at(8, size).ok_or(Error::Truncated);
+    }
+    if bytes.starts_with(b"MD20") {
+        Ok(bytes)
+    } else {
+        Err(Error::NotMd20)
+    }
 }
 
 /// Parse the MD20 camera array (header `0x124`, stride `0x7c`) alone; the offset is absolute, as
@@ -533,7 +645,13 @@ pub fn parse_camera_lookup(b: &[u8]) -> Vec<u16> {
 }
 
 /// Attachment `id`'s model-space Z through the lookup, from the file's `(count, offset)` pairs.
-fn attachment_z(b: &[u8], id: usize, attachments: (u32, u32), lookup: (u32, u32)) -> Option<f32> {
+fn attachment_z(
+    b: &[u8],
+    id: usize,
+    attachments: (u32, u32),
+    lookup: (u32, u32),
+    stride: usize,
+) -> Option<f32> {
     if id >= lookup.0 as usize {
         return None;
     }
@@ -542,8 +660,7 @@ fn attachment_z(b: &[u8], id: usize, attachments: (u32, u32), lookup: (u32, u32)
     if idx >= attachments.0 as usize {
         return None;
     }
-    let rec = attachments.1 as usize + idx * 48;
-    // `position` is at +8 of the 48-byte record, so its Z is at +16.
+    let rec = attachments.1 as usize + idx * stride;
     b.f32_at(rec + 16)
 }
 

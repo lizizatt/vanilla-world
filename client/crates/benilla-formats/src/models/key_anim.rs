@@ -219,6 +219,11 @@ pub(crate) fn bake_track<T: Copy, V: Lerp + PartialEq>(
     if track.keys.is_empty() {
         return None;
     }
+    if track.gseq == 0xffff
+        && seq.and_then(|s| track.ranges.get(s.index)) == Some(&(u32::MAX, 0))
+    {
+        return None;
+    }
     let keys: Vec<(u32, V)> = track.keys.iter().map(|&(t, v)| (t, proj(v))).collect();
     let step = track.interp == 0;
     // A constant has no clock (`period == 0`), so `wrap` and `gseq` are arbitrary.

@@ -338,8 +338,8 @@ fn hostile_shapes_do_not_panic() {
     assert!(matches!(parse(&[0u8; 7]), Err(Error::NotMd20)));
     let mut b = vec![0u8; HEADER_LEN];
     b[0..4].copy_from_slice(b"MD20");
-    b[4..8].copy_from_slice(&999u32.to_le_bytes());
-    assert!(matches!(parse(&b), Err(Error::UnsupportedVersion(999))));
+    b[4..8].copy_from_slice(&271u32.to_le_bytes());
+    assert!(matches!(parse(&b), Err(Error::UnsupportedVersion(271))));
     assert!(matches!(
         parse(&header()[..HEADER_LEN - 4]),
         Err(Error::Truncated)
@@ -551,4 +551,274 @@ fn a_truncated_camera_record_is_dropped_not_half_read() {
     );
     set_arr(&mut b, OFS_CAMERAS, 2, rec);
     assert_eq!(parse_cameras(&b).len(), 1);
+}
+
+fn v272_header() -> Vec<u8> {
+    let mut b = header();
+    b.truncate(0x108);
+    b[4..8].copy_from_slice(&272u32.to_le_bytes());
+    b
+}
+
+fn append_array(b: &mut Vec<u8>, field: usize, count: u32, bytes: &[u8]) -> usize {
+    let ofs = b.len();
+    set_arr(b, field, count, ofs as u32);
+    b.extend_from_slice(bytes);
+    ofs
+}
+
+fn append_m2_chunk(out: &mut Vec<u8>, magic: &[u8; 4], payload: &[u8]) {
+    out.extend_from_slice(magic);
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(payload);
+}
+
+#[test]
+fn md21_decodes_companion_ids_and_modern_records() {
+    let mut b = v272_header();
+    b[0x44..0x48].copy_from_slice(&2u32.to_le_bytes());
+    let tex = append_array(&mut b, 0x50, 3, &[0; 48]);
+    append_array(&mut b, tex + 16 + 8, 6, b"a.blp\0");
+    let bone = append_array(&mut b, 0x2c, 1, &[0; 88]);
+    b[bone..bone + 4].copy_from_slice(&(-1i32).to_le_bytes());
+    b[bone + 8..bone + 10].copy_from_slice(&(-1i16).to_le_bytes());
+    b[bone + 10..bone + 12].copy_from_slice(&7u16.to_le_bytes());
+    b[bone + 12..bone + 16].copy_from_slice(&1234u32.to_le_bytes());
+    b[bone + 0x4c..bone + 0x50].copy_from_slice(&4.0f32.to_le_bytes());
+
+    let attach = append_array(&mut b, 0xf0, 2, &[0; 80]) + 40;
+    b[attach..attach + 4].copy_from_slice(&17u32.to_le_bytes());
+    b[attach + 6..attach + 8].copy_from_slice(&0xffffu16.to_le_bytes());
+    b[attach + 16..attach + 20].copy_from_slice(&5.0f32.to_le_bytes());
+    let mut lookup = [0; 36];
+    lookup[34] = 1;
+    append_array(&mut b, 0xf8, 18, &lookup);
+    let event = append_array(&mut b, 0x100, 2, &[0; 72]) + 36;
+    b[event..event + 4].copy_from_slice(b"$BWR");
+    b[event + 12..event + 16].copy_from_slice(&6.0f32.to_le_bytes());
+
+    let mut md21 = Vec::new();
+    append_m2_chunk(&mut md21, b"MD21", &b);
+    append_m2_chunk(&mut md21, b"SKID", &30u32.to_le_bytes());
+    append_m2_chunk(&mut md21, b"JUNK", &[0xff; 3]);
+    append_m2_chunk(&mut md21, b"TXID", &[20, 0, 0, 0, 0, 0, 0, 0]);
+    append_m2_chunk(&mut md21, b"SFID", &[10, 0, 0, 0, 11, 0, 0, 0]);
+    append_m2_chunk(
+        &mut md21,
+        b"AFID",
+        &[4, 1, 2, 0, 40, 0, 0, 0, 5, 0, 0, 0, 41, 0, 0, 0],
+    );
+    let parsed = parse(&md21).unwrap();
+    let m = parsed.model();
+    assert!(m.is_md21);
+    assert_eq!(m.num_skin_profiles, 2);
+    assert_eq!(m.sfid, [10, 11]);
+    assert_eq!(m.txid, [20, 0]);
+    assert_eq!(
+        m.textures.iter().map(|t| t.fdid).collect::<Vec<_>>(),
+        [20, 0, 0]
+    );
+    assert_eq!(m.textures[1].filename.string.to_bytes(), b"a.blp");
+    assert_eq!(
+        m.afid,
+        [
+            M2AnimFileId {
+                anim_id: 260,
+                sub_anim_id: 2,
+                fdid: 40
+            },
+            M2AnimFileId {
+                anim_id: 5,
+                sub_anim_id: 0,
+                fdid: 41
+            },
+        ]
+    );
+    assert_eq!(m.skid, Some(30));
+    assert_eq!(m.bones[0].key_bone, -1);
+    assert_eq!(m.bones[0].parent, -1);
+    assert_eq!(m.bones[0].submesh, 7);
+    assert_eq!(m.bones[0].bone_name_crc, 1234);
+    assert_eq!(m.bones[0].pivot.x, 4.0);
+    assert_eq!(m.attachment(17).unwrap().position, [0.0, 0.0, 5.0]);
+    assert_eq!(m.pivot_attach_z, Some(5.0));
+    assert_eq!(&m.event_markers[1].ident, b"$BWR");
+    assert_eq!(m.event_markers[1].position, [6.0, 0.0, 0.0]);
+    assert!(m.playable_animation_lookup.is_empty());
+    assert!(matches!(
+        m.parse_embedded_skin(&md21, 0),
+        Err(Error::Truncated)
+    ));
+}
+
+#[test]
+fn md21_accepts_missing_companions_and_rejects_malformed_chunks() {
+    let mut md21 = Vec::new();
+    let b = v272_header();
+    assert!(!parse(&b).unwrap().model().is_md21);
+    append_m2_chunk(&mut md21, b"MD21", &b);
+    let parsed = parse(&md21).unwrap();
+    let m = parsed.model();
+    assert!(m.is_md21);
+    assert!(m.sfid.is_empty() && m.txid.is_empty() && m.afid.is_empty());
+    assert_eq!(m.skid, None);
+    assert!(matches!(
+        parse(&md21[..md21.len() - 1]),
+        Err(Error::Truncated)
+    ));
+    let mut bad_version = md21.clone();
+    bad_version[12..16].copy_from_slice(&256u32.to_le_bytes());
+    assert!(matches!(
+        parse(&bad_version),
+        Err(Error::UnsupportedVersion(256))
+    ));
+    for magic in [b"SFID", b"TXID", b"AFID", b"SKID", b"MD21"] {
+        let mut malformed = md21.clone();
+        append_m2_chunk(&mut malformed, magic, &[1, 2, 3]);
+        assert!(matches!(parse(&malformed), Err(Error::InvalidChunk(id)) if &id == magic));
+    }
+}
+
+fn v272_track(
+    b: &mut Vec<u8>,
+    track: usize,
+    stride: usize,
+    sequences: &[(&[u32], &[u8])],
+) -> usize {
+    b[track..track + 2].copy_from_slice(&1u16.to_le_bytes());
+    b[track + 2..track + 4].copy_from_slice(&0xffffu16.to_le_bytes());
+    let n = sequences.len();
+    let times = append_array(b, track + 4, n as u32, &vec![0; n * 8]);
+    let values = append_array(b, track + 12, n as u32, &vec![0; n * 8]);
+    for (i, &(ts, vs)) in sequences.iter().enumerate() {
+        let tb: Vec<_> = ts.iter().flat_map(|t| t.to_le_bytes()).collect();
+        append_array(b, times + i * 8, ts.len() as u32, &tb);
+        append_array(b, values + i * 8, (vs.len() / stride) as u32, vs);
+    }
+    values
+}
+
+#[test]
+fn md21_flattens_nested_track_keys_without_losing_sequence_slots() {
+    let mut b = v272_header();
+    let weight = append_array(&mut b, 0x58, 2, &[0; 40]);
+    let values = v272_track(
+        &mut b,
+        weight,
+        2,
+        &[
+            (&[10, 110], &[0, 0, 0xff, 0x7f]),
+            (&[], &[]),
+            (&[20, 40], &[1, 0x80]),
+            (&[50], &[0xff, 0x7f]),
+        ],
+    );
+    b[values + 28..values + 32].copy_from_slice(&u32::MAX.to_le_bytes());
+    let rgb = append_array(&mut b, 0x48, 1, &[0; 40]);
+    let xyz: Vec<_> = [1.0f32, 2.0, 3.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    v272_track(&mut b, rgb, 12, &[(&[7], &xyz)]);
+    v272_track(&mut b, rgb + 20, 2, &[(&[7], &[0xff, 0x7f])]);
+    let uv = append_array(&mut b, 0x60, 1, &[0; 60]);
+    let quat: Vec<_> = [0.0f32, 0.0, 0.0, 1.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    v272_track(&mut b, uv + 20, 16, &[(&[8], &quat)]);
+    v272_track(&mut b, uv + 40, 12, &[(&[9], &xyz)]);
+    let bone = append_array(&mut b, 0x2c, 1, &[0; 88]);
+    v272_track(&mut b, bone + 16, 12, &[(&[5], &xyz)]);
+    let compressed: Vec<_> = [32767i16, 32767, 32767, -1]
+        .into_iter()
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    v272_track(&mut b, bone + 36, 8, &[(&[6], &compressed)]);
+    let mut md21 = Vec::new();
+    append_m2_chunk(&mut md21, b"MD21", &b);
+    let parsed = parse(&md21).unwrap();
+    let m = parsed.model();
+    let track = &m.transparency_tracks[0];
+    assert_eq!((track.interp, track.gseq), (1, 0xffff));
+    assert_eq!(track.keys, [(10, 0.0), (110, 1.0), (20, -1.0)]);
+    assert_eq!(track.ranges, [(0, 1), (u32::MAX, 0), (2, 2), (u32::MAX, 0)]);
+    assert!(m.transparency_tracks[1].keys.is_empty());
+    assert_eq!(m.color_rgb_tracks[0].keys, [(7, [1.0, 2.0, 3.0])]);
+    assert_eq!(m.color_alpha_tracks[0].keys, [(7, 1.0)]);
+    assert_eq!(
+        m.texture_transforms[0].rotation.keys,
+        [(8, [0.0, 0.0, 0.0, 1.0])]
+    );
+    assert_eq!(m.texture_transforms[0].scaling.keys, [(9, [1.0, 2.0, 3.0])]);
+    assert_eq!(m.bones[0].translation.keys, [(5, [1.0, 2.0, 3.0])]);
+    assert_eq!(m.bones[0].rotation.keys, [(6, [0.0, 0.0, 0.0, 1.0])]);
+}
+
+#[test]
+fn external_skin_resolves_banked_vertices_and_multitexture_batches() {
+    let mut b = vec![0; 48];
+    b[..4].copy_from_slice(b"SKIN");
+    let count = 0x10006;
+    let indices = append_array(&mut b, 4, count, &vec![0; count as usize * 2]);
+    b[indices + 6..indices + 8].copy_from_slice(&2u16.to_le_bytes());
+    b[indices + 0x20006..indices + 0x20008].copy_from_slice(&50u16.to_le_bytes());
+    let triangles = append_array(&mut b, 12, count, &vec![0; count as usize * 2]);
+    b[triangles + 0x20004..triangles + 0x2000a].copy_from_slice(&[3, 0, 4, 0, 5, 0]);
+    let section = append_array(&mut b, 28, 2, &[0; 96]) + 48;
+    b[section..section + 6].copy_from_slice(&[7, 0, 1, 0, 3, 0]);
+    b[section + 8..section + 12].copy_from_slice(&[2, 0, 3, 0]);
+    let batch = append_array(&mut b, 36, 2, &[0; 48]) + 24;
+    b[batch + 4..batch + 6].copy_from_slice(&1u16.to_le_bytes());
+    b[batch + 14..batch + 24].copy_from_slice(&[2, 0, 6, 0, 7, 0, 8, 0, 9, 0]);
+
+    let skin = Skin::parse_external_skin(&b).unwrap();
+    let high = &skin.submeshes()[1];
+    assert_eq!(
+        (
+            high.id,
+            high.level,
+            high.vertex_start,
+            high.triangle_start,
+            high.triangle_count
+        ),
+        (7, 1, 0x10003, 0x10002, 3)
+    );
+    let tri = skin.triangles()[high.triangle_start as usize];
+    assert_eq!(skin.resolve_vertex_index(high, tri), Some(0x10032));
+    assert_eq!(
+        skin.resolve_vertex_index(&skin.submeshes()[0], tri),
+        Some(2)
+    );
+    assert_eq!(skin.resolve_vertex_index(high, 6), None);
+    assert_eq!(skin.indices_u32()[0x10003], 50);
+    let batch = &skin.batches()[1];
+    assert_eq!(batch.skin_section_index, 1);
+    assert_eq!(batch.texture_count, 2);
+    assert_eq!(batch.texture_combo_index, 6);
+    assert_eq!(batch.texture_coord_combo_index, 7);
+    assert_eq!(batch.weight_combo_index, 8);
+    assert_eq!(batch.texture_transform_combo_index, 9);
+}
+
+#[test]
+fn external_skin_accepts_empty_profiles_and_rejects_invalid_data() {
+    let mut b = vec![0; 48];
+    b[..4].copy_from_slice(b"SKIN");
+    let skin = Skin::parse_external_skin(&b).unwrap();
+    assert!(skin.indices().is_empty() && skin.triangles().is_empty());
+    assert!(skin.batches().is_empty() && skin.submeshes().is_empty());
+    assert!(matches!(
+        Skin::parse_external_skin(b"MD21"),
+        Err(Error::NotSkin)
+    ));
+    assert!(matches!(
+        Skin::parse_external_skin(b"SKIN"),
+        Err(Error::Truncated)
+    ));
+    set_arr(&mut b, 4, u32::MAX, 48);
+    assert!(matches!(
+        Skin::parse_external_skin(&b),
+        Err(Error::Truncated)
+    ));
 }

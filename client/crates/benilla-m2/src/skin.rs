@@ -1,4 +1,4 @@
-//! Embedded skin profiles: indices, triangles, submeshes and batches.
+//! Embedded and external skin profiles: indices, triangles, submeshes and batches.
 
 use benilla_bytes::{capped, ByteExt};
 
@@ -10,7 +10,9 @@ pub struct SkinSection {
     /// `skinSectionId`, the geoset id `group*100 + variant` that character geoset selection
     /// toggles; 0 on a single-geoset model.
     pub id: u16,
-    pub triangle_start: u16,
+    pub level: u16,
+    pub vertex_start: u32,
+    pub triangle_start: u32,
     pub triangle_count: u16,
 }
 
@@ -36,7 +38,7 @@ pub struct SkinBatch {
     pub texture_transform_combo_index: u16,
 }
 
-/// A decoded embedded skin profile.
+/// A decoded skin profile.
 pub struct Skin {
     indices: Vec<u16>,
     triangles: Vec<u16>,
@@ -47,6 +49,16 @@ impl Skin {
     pub fn indices(&self) -> &Vec<u16> {
         &self.indices
     }
+    /// Raw lookup entries widened to u32; use the section to resolve banked entries.
+    pub fn indices_u32(&self) -> Vec<u32> {
+        self.indices.iter().copied().map(u32::from).collect()
+    }
+    /// Resolve a triangle entry through the section's vertex lookup bank.
+    pub fn resolve_vertex_index(&self, section: &SkinSection, tri_entry: u16) -> Option<u32> {
+        let bank = u32::from(section.level) << 16;
+        let index = *self.indices.get((bank | u32::from(tri_entry)) as usize)?;
+        Some(bank | u32::from(index))
+    }
     pub fn triangles(&self) -> &Vec<u16> {
         &self.triangles
     }
@@ -56,17 +68,16 @@ impl Skin {
     pub fn batches(&self) -> &Vec<SkinBatch> {
         &self.batches
     }
-}
 
-impl M2Model {
-    /// Decode embedded skin profile `index` from the file `bytes`: one of the 44-byte `M2View`
-    /// headers, each naming its arrays by file offset.
-    pub fn parse_embedded_skin(&self, bytes: &[u8], index: usize) -> Result<Skin> {
-        let (count, ofs) = self.views;
-        if index >= count as usize {
-            return Err(Error::Truncated);
+    /// Decode a standalone SKIN profile, whose array offsets are relative to the file start.
+    pub fn parse_external_skin(bytes: &[u8]) -> Result<Self> {
+        if !bytes.starts_with(b"SKIN") {
+            return Err(Error::NotSkin);
         }
-        let vp = ofs as usize + index * 44; // M2View header: 5 M2Arrays (40) + bone count (4)
+        Self::parse_arrays(bytes, 4, 48, true)
+    }
+
+    fn parse_arrays(bytes: &[u8], vp: usize, sec: usize, banked: bool) -> Result<Self> {
         let rd_arr = |o: usize| -> Result<(usize, usize)> {
             Ok((
                 bytes.u32_at(o).ok_or(Error::Truncated)? as usize,
@@ -91,8 +102,6 @@ impl M2Model {
         let indices = read_u16s(n_idx, o_idx)?;
         let triangles = read_u16s(n_tri, o_tri)?;
 
-        // M2SkinSection: 32 bytes before v260, 48 from it; the triangle range is @8 and @10.
-        let sec = if self.version < 260 { 32 } else { 48 };
         // `n_sub` and `n_bat` are unvalidated, so the reservations are capped.
         let sub_avail = bytes.len().saturating_sub(o_sub);
         let mut submeshes = Vec::with_capacity(capped(n_sub, sec, sub_avail));
@@ -100,9 +109,17 @@ impl M2Model {
             let s = bytes
                 .bytes_at(o_sub + i * sec, sec)
                 .ok_or(Error::Truncated)?;
+            let level = if banked {
+                s.u16_at(2).ok_or(Error::Truncated)?
+            } else {
+                0
+            };
+            let bank = u32::from(level) << 16;
             submeshes.push(SkinSection {
                 id: s.u16_at(0).ok_or(Error::Truncated)?, // skinSectionId @ +0x00
-                triangle_start: s.u16_at(8).ok_or(Error::Truncated)?,
+                level,
+                vertex_start: bank | u32::from(s.u16_at(4).ok_or(Error::Truncated)?),
+                triangle_start: bank | u32::from(s.u16_at(8).ok_or(Error::Truncated)?),
                 triangle_count: s.u16_at(10).ok_or(Error::Truncated)?,
             });
         }
@@ -130,5 +147,19 @@ impl M2Model {
             submeshes,
             batches,
         })
+    }
+}
+
+impl M2Model {
+    /// Decode embedded skin profile `index` from the file `bytes`: one of the 44-byte `M2View`
+    /// headers, each naming its arrays by file offset.
+    pub fn parse_embedded_skin(&self, bytes: &[u8], index: usize) -> Result<Skin> {
+        let (count, ofs) = self.views;
+        if index >= count as usize {
+            return Err(Error::Truncated);
+        }
+        let vp = ofs as usize + index * 44;
+        let section_stride = if self.version < 260 { 32 } else { 48 };
+        Skin::parse_arrays(bytes, vp, section_stride, false)
     }
 }
