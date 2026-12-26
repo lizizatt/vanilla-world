@@ -3,8 +3,6 @@ use crate::voyage::{Manifest, TILE, Voyage};
 use benilla_formats::{WdlFile, WdlTileMesh};
 use wasm_bindgen::prelude::*;
 
-const MAX_PATCHES: usize = 8192;
-
 pub(crate) struct Horizon {
     wdl: WdlFile,
     patches: Vec<(u32, u32)>,
@@ -16,11 +14,6 @@ fn placement(m: &Manifest, region: usize, x: u32, y: u32) -> [f64; 2] {
         r.placement[0] + (f64::from(x) - f64::from(r.tile_origin[0])) * TILE,
         r.placement[1] + (f64::from(y) - f64::from(r.tile_origin[1])) * TILE,
     ]
-}
-
-fn in_domain(m: &Manifest, region: usize, x: u32) -> bool {
-    let h = &m.horizons[region];
-    x >= h.source_bounds[0] && x < h.source_bounds[2]
 }
 
 fn vertices(mesh: &WdlTileMesh) -> Vec<f32> {
@@ -76,7 +69,7 @@ impl Horizon {
             .is_some_and(|h| h > sea)
     }
     fn parse(m: &Manifest, region: usize, bytes: &[u8]) -> Result<Self, String> {
-        let entry = m.horizons.get(region).ok_or("No horizon descriptor")?;
+        let entry = m.horizon(region).ok_or("No horizon descriptor")?;
         if bytes.len() != entry.bytes {
             return Err("Wrong WDL size".into());
         }
@@ -91,9 +84,6 @@ impl Horizon {
         if bounds != entry.source_bounds {
             return Err("WDL source bounds differ from manifest".into());
         }
-        if patches.is_empty() || patches.len() > MAX_PATCHES {
-            return Err("WDL horizon empty or exceeds full-map format budget".into());
-        }
         Ok(Self { wdl, patches })
     }
 }
@@ -102,18 +92,6 @@ impl Horizon {
 impl Voyage {
     pub fn add_horizon(&mut self, region: usize, bytes: &[u8]) -> Result<(), JsValue> {
         let h = Horizon::parse(&self.manifest, region, bytes).map_err(|e| JsValue::from_str(&e))?;
-        let total = h.patches.len()
-            + self
-                .horizons
-                .iter()
-                .filter(|(r, _)| **r != region)
-                .map(|(_, h)| h.patches.len())
-                .sum::<usize>();
-        if total > MAX_PATCHES {
-            return Err(JsValue::from_str(
-                "Combined horizon exceeds two complete 64x64 maps",
-            ));
-        }
         self.horizons.insert(region, h);
         Ok(())
     }
@@ -193,10 +171,7 @@ impl Voyage {
         ];
         for (edge, (dx, dy)) in [(-1, 0), (1, 0), (0, -1), (0, 1)].into_iter().enumerate() {
             let (nx, ny) = (entry.x as i32 + dx, entry.y as i32 + dy);
-            if !(0..64).contains(&nx)
-                || !(0..64).contains(&ny)
-                || !in_domain(&self.manifest, entry.region, nx as u32)
-            {
+            if !(0..64).contains(&nx) || !(0..64).contains(&ny) {
                 continue;
             }
             if self.resident.keys().any(|&i| {

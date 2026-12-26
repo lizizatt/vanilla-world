@@ -108,6 +108,10 @@ impl Manifest {
         self.regions.len() - self.regions.iter().filter(|r| r.frame != 0).count()
     }
 
+    pub(crate) fn horizon(&self, region: usize) -> Option<&HorizonEntry> {
+        self.horizons.iter().find(|h| h.region == region)
+    }
+
     fn validate_frames(&self) -> Result<(), String> {
         let base = self.base_regions();
         let poles = &self.regions[base..];
@@ -264,12 +268,13 @@ impl Manifest {
             if bounds
                 .iter()
                 .any(|b| b.iter().any(|&n| n > 64) || b[0] >= b[2] || b[1] >= b[3])
-                || self.horizons.iter().enumerate().any(|(i, h)| {
-                    i >= 2
-                        || h.source_bounds[0] < bounds[i][0]
-                        || h.source_bounds[1] < bounds[i][1]
-                        || h.source_bounds[2] > bounds[i][2]
-                        || h.source_bounds[3] > bounds[i][3]
+                || self.horizons.iter().any(|h| {
+                    bounds.get(h.region).is_some_and(|b| {
+                        h.source_bounds[0] < b[0]
+                            || h.source_bounds[1] < b[1]
+                            || h.source_bounds[2] > b[2]
+                            || h.source_bounds[3] > b[3]
+                    })
                 })
             {
                 return Err("Invalid combined authored world bounds".into());
@@ -277,11 +282,18 @@ impl Manifest {
         }
         if !matches!(self.version, 1..=3)
             || (self.version == 1 && !self.horizons.is_empty())
-            || (self.version >= 2 && self.horizons.len() != 2)
+            || (self.version == 2 && self.horizons.len() != 2)
+            || (self.version >= 2 && (self.horizon(0).is_none() || self.horizon(1).is_none()))
             || (self.version == 3 && self.world_bounds.is_none())
-            || self.base_regions() != 2
+            || self.base_regions() < 2
+            || (self.version < 3 && self.base_regions() != 2)
             || self.tiles.is_empty()
-            || self.tiles.len() > if self.version == 3 { 8192 + 8192 } else { 16 }
+            || self.tiles.len()
+                > if self.version == 3 {
+                    self.regions.len().saturating_mul(4096)
+                } else {
+                    16
+                }
             || self.label.len() > 120
             || self.spawn[1].abs() > 10_000.0
             || !self.sea_level.is_finite()
@@ -295,10 +307,13 @@ impl Manifest {
         {
             return Err("Unsupported or non-finite route manifest".into());
         }
-        for (i, r) in self.regions.iter().enumerate().take(2) {
+        let mut ids = std::collections::HashSet::new();
+        for (i, r) in self.regions.iter().take(self.base_regions()).enumerate() {
             if r.id.is_empty()
                 || r.id.len() > 64
-                || !matches!(r.map.as_str(), "Kalimdor" | "Azeroth")
+                || !ids.insert(&r.id)
+                || (i < 2 && !matches!(r.map.as_str(), "Kalimdor" | "Azeroth"))
+                || (i >= 2 && (r.map.is_empty() || r.map.contains(['/', '\\', ':'])))
                 || r.tile_count.contains(&0)
                 || r.tile_count
                     .iter()
@@ -336,9 +351,14 @@ impl Manifest {
         } else {
             let bounds = |i: usize| {
                 let r = &self.regions[i];
-                let source_bounds = self
-                    .world_bounds
-                    .map_or(self.horizons[i].source_bounds, |b| b[i]);
+                let source_bounds = self.world_bounds.map_or_else(
+                    || {
+                        self.horizon(i)
+                            .expect("validated base horizon")
+                            .source_bounds
+                    },
+                    |b| b[i],
+                );
                 [
                     r.placement[0]
                         + (f64::from(source_bounds[0]) - f64::from(r.tile_origin[0])) * TILE,
@@ -356,9 +376,8 @@ impl Manifest {
             }
             [west[2], west[1].min(east[1]), east[0], west[3].max(east[3])]
         };
-        if self.regions[0].id == self.regions[1].id
-            || (self.version < 3
-                && (a[2] >= b[0] || (a[1] - b[1]).abs() > 0.001 || (a[3] - b[3]).abs() > 0.001))
+        if (self.version < 3
+            && (a[2] >= b[0] || (a[1] - b[1]).abs() > 0.001 || (a[3] - b[3]).abs() > 0.001))
             || self
                 .ocean
                 .iter()
@@ -371,9 +390,10 @@ impl Manifest {
         }
         let mut total = 0usize;
         let mut names = std::collections::HashSet::new();
-        for (index, h) in self.horizons.iter().enumerate() {
+        let mut horizon_regions = std::collections::HashSet::new();
+        for h in &self.horizons {
             let r = self.regions.get(h.region).ok_or("Unknown horizon region")?;
-            if h.region != index
+            if !horizon_regions.insert(h.region)
                 || h.file != format!("{}.wdl", r.map)
                 || !names.insert(&h.file)
                 || h.bytes == 0

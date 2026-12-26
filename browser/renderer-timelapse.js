@@ -1402,17 +1402,19 @@ export function drawTimelapse(r, encoder, near, pf) {
     depthStencilAttachment: depthAttachment('fx', r.depth.createView()),
   });
 
-  if (r.zephrasReal && (ts.hideNpcs || r.tiles.size === 0)) {
-    pass.setPipeline(r.zephrasReal.pipeline);
-    pass.setBindGroup(0, r.zephrasReal.group);
-    pass.setVertexBuffer(0, r.zephrasReal.vbuf);
-    pass.setIndexBuffer(r.zephrasReal.ibuf, 'uint32');
-    pass.drawIndexed(r.zephrasReal.indexCount);
-  } else if (r.timelapseIslandPipeline && r.timelapseIslandCount) {
-    pass.setPipeline(r.timelapseIslandPipeline);
-    pass.setBindGroup(0, r.timelapseIslandGroup);
-    pass.setVertexBuffer(0, r.timelapseIslandBuffer);
-    pass.draw(r.timelapseIslandCount);
+  if (r.tiles.size === 0) {
+    if (r.zephrasReal) {
+      pass.setPipeline(r.zephrasReal.pipeline);
+      pass.setBindGroup(0, r.zephrasReal.group);
+      pass.setVertexBuffer(0, r.zephrasReal.vbuf);
+      pass.setIndexBuffer(r.zephrasReal.ibuf, 'uint32');
+      pass.drawIndexed(r.zephrasReal.indexCount);
+    } else if (r.timelapseIslandPipeline && r.timelapseIslandCount) {
+      pass.setPipeline(r.timelapseIslandPipeline);
+      pass.setBindGroup(0, r.timelapseIslandGroup);
+      pass.setVertexBuffer(0, r.timelapseIslandBuffer);
+      pass.draw(r.timelapseIslandCount);
+    }
   }
 
   if (segCount > 0) {

@@ -132,7 +132,7 @@ pub struct Voyage {
 impl Voyage {
     pub fn from_manifest(manifest: Manifest) -> Result<Self, String> {
         manifest.validate()?;
-        let mut grid = vec![None; 4096 * manifest.regions.len().max(2)];
+        let mut grid = vec![None; 4096 * manifest.regions.len()];
         for (index, tile) in manifest.tiles.iter().enumerate() {
             let cell = tile.region * 4096 + tile.y as usize * 64 + tile.x as usize;
             if grid[cell].replace(index).is_some() {

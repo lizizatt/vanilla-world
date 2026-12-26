@@ -112,7 +112,8 @@ export class WaterStream {
     this.setFocus(manifest.spawn);
   }
   setExterior(region,vertices) {
-    for(let i=0;i<vertices.length;i+=42)this.exterior.add(`${region}:${Math.round(vertices[i]/TILE)}:${Math.round(vertices[i+2]/TILE)}`);
+    const [x,y]=this.manifest.regions[region].tile_origin;
+    for(let i=0;i<vertices.length;i+=42)this.exterior.add(`${region}:${x+Math.round(vertices[i]/TILE)}:${y+Math.round(vertices[i+2]/TILE)}`);
   }
   exteriorEdges(tile) {
     return [[-1,0],[1,0],[0,-1],[0,1]].reduce((mask,[dx,dy],edge)=>

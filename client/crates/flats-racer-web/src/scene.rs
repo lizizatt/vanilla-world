@@ -934,8 +934,6 @@ impl TerrainMaterial {
         validate_mesh(&chunk.positions, &chunk.indices)?;
         if chunk.normals.len() != chunk.positions.len()
             || chunk.uvs.len() != chunk.positions.len()
-            || chunk.layer_textures.is_empty()
-            || chunk.layer_textures.len() > 4
             || chunk
                 .alpha_map
                 .as_ref()
@@ -947,7 +945,14 @@ impl TerrainMaterial {
             ));
         }
         let mut layers = [0.0; 4];
-        for (layer, path) in chunk.layer_textures.iter().enumerate() {
+        let paths = chunk.layer_textures.iter().take(layers.len());
+        let layer_count = paths.len();
+        // An empty path denotes the browser's built-in untextured layer.
+        for (layer, path) in paths
+            .map(String::as_str)
+            .chain((layer_count == 0).then_some(""))
+            .enumerate()
+        {
             let path = path.replace('/', "\\").to_ascii_lowercase();
             let index = if let Some(index) = out.paths.iter().position(|p| p == &path) {
                 index
@@ -960,13 +965,13 @@ impl TerrainMaterial {
             };
             layers[layer] = index as f32;
         }
-        for layer in chunk.layer_textures.len()..4 {
-            layers[layer] = layers[0];
-        }
+        let base_layer = layers[0];
+        layers[layer_count.max(1)..].fill(base_layer);
+        let alpha = chunk.alpha_map.as_ref().filter(|_| layer_count != 0);
         out.masks.resize((chunk_id + 1) * 16384, 0);
         let mask = &mut out.masks[chunk_id * 16384..(chunk_id + 1) * 16384];
         for (i, pixel) in mask.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            if let Some(alpha) = &chunk.alpha_map {
+            if let Some(alpha) = alpha {
                 pixel[..3].copy_from_slice(&alpha[i * 4..i * 4 + 3]);
             }
             pixel[3] = chunk.shadow.as_ref().map_or(0, |s| s[i]);

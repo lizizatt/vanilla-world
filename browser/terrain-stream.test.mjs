@@ -286,6 +286,25 @@ test('absent optional minimap mappings are notices; failed mapped textures stay 
   await stream.pump();assert.equal(stream.snapshot().missingMinimaps.length,1);
   stream.clear();assert.deepEqual(stream.snapshot().missingMinimaps,[]);
 });
+test('untextured layers use built-in mips without archive reads, alone or with authored textures',async()=>{
+  const messages=[],reads=[],stream=new TerrainStream({read:async path=>{reads.push(path);return new Uint8Array(1);}},
+    {SceneTexture:Texture},(message,transfers)=>messages.push(structuredClone(message,{transfer:transfers})));
+  stream.setTile(0,fixture(['']));
+  assert.equal(await stream.pump(),false);
+  assert.deepEqual(reads,[]);
+  const builtIn=messages[0].layers[0].mips;
+  assert.deepEqual(builtIn.map(mip=>mip.length),[262144,65536,16384,4096,1024,256,64,16,4]);
+  assert.deepEqual([...builtIn.at(-1)],[161,150,102,255]);
+
+  stream.setTile(1,fixture(['a.blp','']));
+  assert.equal(await stream.pump(),true);
+  assert.equal(messages.length,1);
+  assert.equal(await stream.pump(),false);
+  assert.deepEqual(reads,['a.blp']);
+  assert.deepEqual(messages[1].layers[1].mips,builtIn);
+  assert.deepEqual(stream.snapshot().errors,[]);
+});
+
 test('one read per pump, shared cache, transferable copies, eviction and reload are bounded',async()=>{
   let reads=0;
   const messages=[],stream=new TerrainStream({read:async()=>{reads++;return new Uint8Array(1);}},
