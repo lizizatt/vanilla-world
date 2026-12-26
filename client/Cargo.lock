@@ -252,6 +252,7 @@ version = "0.2.0"
 name = "flats-racer-web"
 version = "0.2.0"
 dependencies = [
+ "benilla-dbc",
  "benilla-formats",
  "benilla-wdt",
  "flats-racer-physics",

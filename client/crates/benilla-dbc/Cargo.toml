@@ -3,7 +3,7 @@ name = "benilla-dbc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "WDBC (client DBC) reader for WoW 1.12.1 (build 5875)"
+description = "WDBC (WoW 1.12.1 client DBC) and WDC3/WDC4/WDC5 (DB2) readers"
 
 [lints]
 workspace = true

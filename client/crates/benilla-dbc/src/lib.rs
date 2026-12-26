@@ -1,9 +1,12 @@
 //! A WDBC reader for WoW 1.12.1: a 20-byte header, `record_count × record_size` bytes of 4-byte
 //! fields, then a string block. The file has no column types; the caller supplies a [`Schema`].
+//! The [`db2`] module reads the later WDC3/WDC4/WDC5 tables.
 
 use std::io::{Cursor, Write};
 
 use benilla_bytes::{capped, ByteExt};
+
+pub mod db2;
 
 /// Column type for a DBC field. Every field is 4 bytes on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
