@@ -132,7 +132,7 @@ fn native_bone(b: &mut Vec<u8>, field: usize, external: [bool; 3]) {
 #[test]
 fn md21_actor_poses_inline_and_external_stand_walk_run() {
     let mut payload = native_md20(0);
-    native_sequences(&mut payload, 0x1c, [0x20, 0, 0]);
+    native_sequences(&mut payload, 0x1c, [0x20; 3]);
     native_bone(&mut payload, 0x2c, [false; 3]);
     let md21 = native_md21(&payload);
     let skin = native_skin(0);
@@ -157,8 +157,14 @@ fn md21_actor_poses_inline_and_external_stand_walk_run() {
         "a.m2", "[]", None,
     ).unwrap();
     let missing = SceneActor::decode_with_external(&md21, Some(&skin), Some(&skel), &[], "a.m2", "[]", None).unwrap();
+    let seq = u32::from_le_bytes(payload[0x20..0x24].try_into().unwrap()) as usize;
+    payload[seq + 64 + 12] = 0;
+    let missing_inline = SceneActor::decode_with_external(
+        &native_md21(&payload), Some(&skin), None, &[], "a.m2", "[]", None,
+    ).unwrap();
+    assert_eq!(missing_inline.pose(4, 0.4).unwrap(), missing_inline.vertices);
     for (i, (id, _, ms)) in NATIVE_CLIPS.into_iter().enumerate() {
-        for (actor, delta) in [(&inline, [1.0, 2.0, 3.0][i]), (&external, [1.0, 10.0, 15.0][i]), (&missing, [1.0, 2.0, 3.0][i])] {
+        for (actor, delta) in [(&inline, [1.0, 2.0, 3.0][i]), (&external, [1.0, 10.0, 15.0][i]), (&missing, [1.0, 0.0, 0.0][i])] {
             assert_eq!(actor.vertex_count(), 3);
             assert_eq!(actor.duration(id), ms as f32 / 1000.0);
             assert_eq!(actor.move_speed(id), id as f32);
