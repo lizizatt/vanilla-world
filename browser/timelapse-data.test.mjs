@@ -2,6 +2,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseTimelapse, sampleTimelapse, wowToRender, DEFAULT_OFFSETS, formatPlayed, formatMoney, computeTrailTiles, firstMovementTime} from './timelapse-data.js';
 import {equipmentAt, geosetsForEquipment, bakeCharacterSkin} from './char-bake.js';
+import {drawTimelapse} from './renderer-timelapse.js';
+
+test('Zephras draws at most one fallback, and only without resident terrain', () => {
+  for (const [resident, real, synthetic, expected] of [
+    [true, true, true, ['trail']],
+    [true, false, true, ['trail']],
+    [false, true, true, ['heightmap', 'trail']],
+    [false, false, true, ['island', 'trail']],
+    [false, false, false, ['trail']],
+  ]) {
+    const draws = [];
+    const pass = {
+      setPipeline(pipeline) { this.pipeline = pipeline; },
+      setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, end() {},
+      draw() { draws.push(this.pipeline); },
+      drawIndexed() { draws.push(this.pipeline); },
+    };
+    const texture = {createView() {}};
+    const r = {
+      timelapseState: {pointCount: 2, visibleSegments: 1, heightRefreshAt: performance.now()},
+      timelapsePipeline: 'trail',
+      view: {eye: [0, 0, 0], right: [1, 0, 0], up: [0, 1, 0], look: [0, 0, 1]},
+      canvas: {height: 100},
+      device: {queue: {writeBuffer() {}}},
+      context: {getCurrentTexture: () => texture}, depth: texture,
+      tiles: new Map(resident ? [[0, {}]] : []),
+      zephrasReal: real ? {pipeline: 'heightmap', indexCount: 3} : undefined,
+      timelapseIslandPipeline: synthetic ? 'island' : undefined,
+      timelapseIslandCount: synthetic ? 3 : 0,
+    };
+    drawTimelapse(r, {beginRenderPass: () => pass}, 1, {bend: 0});
+    assert.deepEqual(draws, expected);
+  }
+});
 
 const sampleJson = {
   meta: {character: 'Sarene-Apollo', startTime: 1000, endTime: 1200},
