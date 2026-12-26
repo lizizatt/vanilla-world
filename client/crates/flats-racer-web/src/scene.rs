@@ -669,9 +669,6 @@ fn read_actor_anims(buffers: JsValue) -> Result<Vec<(u16, u16, Vec<u8>)>, JsValu
                 .ok_or_else(|| js("Invalid actor animation ID"))
         };
         let (anim_id, sub_id) = (id("animId")?, id("subAnimId")?);
-        if !ACTOR_CLIPS.contains(&anim_id) {
-            continue;
-        }
         let bytes = property(&entry, "bytes")?.dyn_into::<AnimBytes>()
             .map_err(|_| js("Actor animation bytes must be a Uint8Array"))?;
         let len = bytes.anim_length();

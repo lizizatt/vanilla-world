@@ -180,6 +180,31 @@ fn md21_actor_poses_inline_and_external_stand_walk_run() {
 }
 
 #[test]
+fn md21_actor_uses_alias_target_keys_and_ignores_cycles() {
+    let mut payload = native_md20(0);
+    native_sequences(&mut payload, 0x1c, [0x40, 0x40, 0]);
+    let seq = u32::from_le_bytes(payload[0x20..0x24].try_into().unwrap()) as usize;
+    payload[seq + 0x3c] = 1;
+    payload[seq + 64 + 0x3c] = 2;
+    payload[seq + 128..seq + 130].copy_from_slice(&12u16.to_le_bytes());
+    native_bone(&mut payload, 0x2c, [true; 3]);
+    let skin = native_skin(0);
+    let anim = translation_data(400, 8.0);
+    let decode = |b: &[u8]| SceneActor::decode_with_external(
+        &native_md21(b), Some(&skin), None, &[(12, 3, &anim)], "a.m2", "[]", None,
+    ).unwrap();
+    let actor = decode(&payload);
+    assert_eq!(actor.duration(0), 1.0);
+    assert_eq!(actor.pose(0, 0.2).unwrap()[0], 14.0);
+    assert_eq!(actor.pose(4, 0.2).unwrap()[0], 14.0);
+    for bad_target in [0u8, 255] {
+        payload[seq + 64 + 0x3c] = bad_target;
+        let broken = decode(&payload);
+        assert_eq!(broken.pose(0, 0.2).unwrap(), broken.vertices);
+    }
+}
+
+#[test]
 fn actual_creature_actor_poses_stand_loop_finitely_and_moves() {
     let data = benilla_formats::wow_data_or_skip!();
     let mut chain = benilla_formats::Chain::open(&data).unwrap();
