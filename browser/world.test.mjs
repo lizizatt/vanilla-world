@@ -343,8 +343,9 @@ function withReplayRenderer(run) {
     createCommandEncoder:()=>({beginRenderPass:()=>({setPipeline(){},setBindGroup(){},draw(){},end(){}}),finish:()=>({})})},
     uploadMaterials(){},refreshOcean(){},drawTerrain(){},drawScene(){},drawShadow(){},
     uniformData:new Float32Array(64),body:{placement:[0,0]},timelapseState:{},
+    waveUniformData:new Float32Array(64),beachUniformData:new Float32Array(8),
     horizon:[],tiles:new Map(),seams:new Map(),water:[],flags:[],gates:[],coast:new Map(),coastBytes:0,
-    instances:[],manifest:{regions:[]},materialPending:new Map(),minimapAtlases:[],
+    instances:[],assets:new Map(),manifest:{regions:[]},materialPending:new Map(),minimapAtlases:[],
   });
   const old=globalThis.devicePixelRatio;globalThis.devicePixelRatio=1;
   try{
