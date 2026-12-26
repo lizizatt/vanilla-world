@@ -149,7 +149,8 @@ fn md21_actor_poses_inline_and_external_stand_walk_run() {
     chunk(&mut skel, b"SKS1", &sequences);
     let walk = translation_data(800, 20.0);
     let mut run = Vec::new();
-    chunk(&mut run, b"AFM2", &translation_data(400, 30.0));
+    chunk(&mut run, b"AFM2", &translation_data(400, 60.0));
+    chunk(&mut run, b"AFSB", &translation_data(400, 30.0));
     let unrelated = translation_data(800, 80.0);
     let external = SceneActor::decode_with_external(
         &md21, Some(&skin), Some(&skel), &[(4, 0, &unrelated), (4, 2, &walk), (5, 3, &run)],
