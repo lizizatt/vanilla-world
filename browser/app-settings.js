@@ -79,7 +79,7 @@ $('clouds').addEventListener('change',()=>{settings.clouds=$('clouds').checked;}
 $('planet').addEventListener('change',()=>{settings.planet=$('planet').checked;try{localStorage.setItem('racer.planet',settings.planet?'1':'0');}catch{/* storage unavailable (private mode): setting is not persisted */}});
 $('ocean-waves').addEventListener('change',()=>{settings.waves=$('ocean-waves').checked;client.waves(settings.waves);try{localStorage.setItem('racer.waves',settings.waves?'1':'0');}catch{/* storage unavailable (private mode): setting is not persisted */}});
 $('animate-npcs').addEventListener('change',()=>{settings.animateNpcs=$('animate-npcs').checked;client.animate(settings.animateNpcs);try{localStorage.setItem('racer.animateNpcs',settings.animateNpcs?'1':'0');}catch{/* storage unavailable (private mode): setting is not persisted */}});
-$('creature-collision').addEventListener('change',()=>{settings.creatureCollision=$('creature-collision').checked;client.creatureCollision(settings.creatureCollision);try{localStorage.setItem('racer.creatureCollision',settings.creatureCollision?'1':'0');}catch{/* storage unavailable (private mode): setting is not persisted */}});
+$('creature-collision')?.addEventListener('change',()=>{settings.creatureCollision=$('creature-collision').checked;client.creatureCollision(settings.creatureCollision);try{localStorage.setItem('racer.creatureCollision',settings.creatureCollision?'1':'0');}catch{/* storage unavailable (private mode): setting is not persisted */}});
 $('time-scale').addEventListener('change',()=>{settings.timeScale=TIME_SCALES[Number($('time-scale').value)]??1;syncSettings();try{localStorage.setItem('racer.timeScale',String(settings.timeScale));}catch{/* storage unavailable (private mode): setting is not persisted */}canvas.focus();});
 $('particles').addEventListener('change',()=>{settings.particles=$('particles').value;});
 $('weather').addEventListener('change',()=>{settings.weather=$('weather').checked;try{localStorage.setItem('racer.weather',settings.weather?'1':'0');}catch{/* storage unavailable: not persisted */}});
@@ -127,6 +127,6 @@ $('tuning-defaults').addEventListener('click',()=>{
   applyTuning({version:1,values:TUNING_FIELDS.map(f=>f[1]),cameraSeconds:.5})
     .catch(error=>{$('tuning-status').textContent=error.message;}).finally(()=>{app.busy=false;});
 });
-const hint=()=>{document.getElementById('menu-hint').textContent=`Esc \u00b7 Menu   ${keymap.label('ui.cheatsheet')} \u00b7 Controls`;};hint();
+const hint=()=>{const mh=document.getElementById('menu-hint');if(mh)mh.textContent=`Esc \u00b7 Menu   ${keymap.label('ui.cheatsheet')} \u00b7 Controls`;};hint();
 installOptions(document.querySelector('[data-page=options]'));
 }

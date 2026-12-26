@@ -5,6 +5,7 @@ import {RadioPlayer,clampVolume} from './radio.js';
 export function installRadio(app) {
 const {settings,music}=app;
 const $=id=>document.getElementById(id);
+if(!$('radio-on')||!$('radio-panel')){Object.assign(app,{syncMusic(){music.setEnabled(settings.music);},openRadio(){}});return;}
 const store=(k,v)=>{try{localStorage.setItem(k,v);}catch{/* storage unavailable (private mode): setting is not persisted */}};
 let enabled=false,volume=50;
 try{enabled=localStorage.getItem('racer.radio')==='1';const v=localStorage.getItem('racer.radioVolume');if(v!==null&&v!=='')volume=clampVolume(v);}catch{/* storage unavailable (private mode): setting is not persisted */}

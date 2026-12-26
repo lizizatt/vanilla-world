@@ -33,6 +33,7 @@ export function renderCheatsheet(host,keymap=sharedKeymap(),{debug=false,filter=
 
 /** The editable list. Click a key slot, press the new key; Esc cancels, Backspace clears. A taken key is swapped, and the swap is said out loud. */
 export function renderBindings(host,keymap,{onChange=()=>{},debug=false}={}) {
+  if(!host)return {redraw(){},cancel(){},get capturing(){return false;}};
   let capture,note='';
   const draw=()=>{
     host.replaceChildren();
