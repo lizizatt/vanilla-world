@@ -204,6 +204,12 @@ impl<V: PartialEq> SeqLoops<V> {
     }
 }
 
+pub(super) const EMPTY_SEQUENCE_RANGE: (u32, u32) = (u32::MAX, 0);
+
+pub(super) fn has_empty_sequence_slots<T>(track: &M2Track<T>) -> bool {
+    track.gseq == 0xffff && track.ranges.contains(&EMPTY_SEQUENCE_RANGE)
+}
+
 /// Bake one track to a [`KeyAnim`] for one sequence, or `None` when it adds nothing the static
 /// path does not. `drop_constant` drops a whole-track constant (the identity, or one the static
 /// path folded); `is_identity` drops a band that holds the identity, so a held alpha 0 still bakes
@@ -217,6 +223,11 @@ pub(crate) fn bake_track<T: Copy, V: Lerp + PartialEq>(
     is_identity: impl Fn(V) -> bool,
 ) -> Option<KeyAnim<V>> {
     if track.keys.is_empty() {
+        return None;
+    }
+    if track.gseq == 0xffff
+        && seq.and_then(|s| track.ranges.get(s.index)) == Some(&EMPTY_SEQUENCE_RANGE)
+    {
         return None;
     }
     let keys: Vec<(u32, V)> = track.keys.iter().map(|&(t, v)| (t, proj(v))).collect();

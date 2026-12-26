@@ -2,7 +2,7 @@
 use crate::voyage::Voyage;
 use benilla_formats::{
     accumulate_wmo_group_collision, adt_to_tile_mesh, blp_to_rgba, parse_m2_collision_hull,
-    parse_m2_render_submeshes, parse_wmo_root, wmo_group_liquid_mesh, wmo_group_submeshes_strict,
+    parse_m2_render_submeshes_with_skin, parse_wmo_root, wmo_group_liquid_mesh, wmo_group_submeshes_strict,
     CollisionMesh, LiquidKind, ModelBlend, RenderSubmesh, TileMesh, WmoRoot,
 };
 use serde::Serialize;
@@ -239,6 +239,12 @@ struct Batch {
     first_index: usize,
     index_count: usize,
     texture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tex_index: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tex_type: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tex_fdid: Option<u32>,
     alpha_cutoff: f32,
     blend: &'static str,
     double_sided: bool,
@@ -307,6 +313,9 @@ impl SceneModel {
                 first_index: indices.len(),
                 index_count: sub.indices.len(),
                 texture: sub.texture,
+                tex_index: sub.tex_index,
+                tex_type: sub.tex_type,
+                tex_fdid: sub.tex_fdid,
                 alpha_cutoff: if sub.blend == ModelBlend::AlphaTest {
                     224.0 / 255.0
                 } else {
@@ -357,13 +366,28 @@ impl SceneModel {
         stand: bool,
         geosets: Option<Vec<u16>>,
     ) -> Result<Self, String> {
+        Self::decode_m2_with_skin(bytes, None, path, skins, stand, geosets)
+    }
+
+    fn decode_m2_with_skin(
+        bytes: &[u8],
+        skin_bytes: Option<&[u8]>,
+        path: &str,
+        skins: &str,
+        stand: bool,
+        geosets: Option<Vec<u16>>,
+    ) -> Result<Self, String> {
         bounded(bytes)?;
+        if let Some(skin) = skin_bytes {
+            bounded(skin)?;
+        }
         let skins: Vec<Option<String>> = serde_json::from_str(skins).map_err(|e| e.to_string())?;
         if skins.len() > 4 || path.len() > 1024 {
             return Err("Invalid M2 skin/path metadata".into());
         }
         let dir = path.rsplit_once(['\\', '/']).map_or("", |(dir, _)| dir);
-        let mut subs = parse_m2_render_submeshes(bytes, dir, &skins).map_err(|e| e.to_string())?;
+        let mut subs = parse_m2_render_submeshes_with_skin(bytes, skin_bytes, dir, &skins)
+            .map_err(|e| e.to_string())?;
         let posed_seat = if stand {
             benilla_formats::bake_m2_stand_pose(bytes, &mut subs).map_err(|e| e.to_string())?
         } else {
@@ -489,6 +513,18 @@ impl SceneModel {
     pub fn craft(bytes: &[u8], path: &str, skins: &str) -> Result<SceneModel, JsValue> {
         Self::decode_m2(bytes, path, skins, true, None).map_err(js)
     }
+
+    pub fn m2_with_skin(
+        bytes: &[u8],
+        skin_bytes: Option<Vec<u8>>,
+        path: &str,
+        skins: &str,
+        geosets: Option<String>,
+    ) -> Result<SceneModel, JsValue> {
+        let geosets = parse_geosets(geosets.as_deref().unwrap_or("")).map_err(js)?;
+        Self::decode_m2_with_skin(bytes, skin_bytes.as_deref(), path, skins, false, geosets)
+            .map_err(js)
+    }
     pub fn metadata(&self) -> String {
         self.metadata.clone()
     }
@@ -513,9 +549,10 @@ impl SceneModel {
     }
 }
 
-const ACTOR_MAX_VERTICES: usize = 20_000;
+const ACTOR_MAX_VERTICES: usize = 250_000;
+const ACTOR_CLIPS: &[u16] = &[0, 4, 5];
 
-/// A bind-pose creature that can be re-posed (Stand `0`, Walk `4`) for the browser's bounded
+/// A bind-pose creature that can be re-posed (Stand `0`, Walk `4`, Run `5`) for the browser's bounded
 /// nearby animation. It shares `SceneModel`'s vertex order and 12-float layout.
 #[wasm_bindgen]
 pub struct SceneActor {
@@ -531,13 +568,29 @@ impl SceneActor {
         skins: &str,
         geosets: Option<Vec<u16>>,
     ) -> Result<Self, String> {
+        Self::decode_with_external(bytes, None, None, &[], path, skins, geosets)
+    }
+
+    fn decode_with_external(
+        bytes: &[u8],
+        skin_bytes: Option<&[u8]>,
+        skel_bytes: Option<&[u8]>,
+        anim_files: &[(u16, u16, &[u8])],
+        path: &str,
+        skins: &str,
+        geosets: Option<Vec<u16>>,
+    ) -> Result<Self, String> {
         bounded(bytes)?;
+        for companion in skin_bytes.into_iter().chain(skel_bytes).chain(anim_files.iter().map(|&(_, _, b)| b)) {
+            bounded(companion)?;
+        }
         let skins: Vec<Option<String>> = serde_json::from_str(skins).map_err(|e| e.to_string())?;
         if skins.len() > 4 || path.len() > 1024 {
             return Err("Invalid actor skin/path metadata".into());
         }
         let dir = path.rsplit_once(['\\', '/']).map_or("", |(dir, _)| dir);
-        let mut bind = parse_m2_render_submeshes(bytes, dir, &skins).map_err(|e| e.to_string())?;
+        let mut bind = parse_m2_render_submeshes_with_skin(bytes, skin_bytes, dir, &skins)
+            .map_err(|e| e.to_string())?;
         retain_geosets(&mut bind, &geosets);
         if let Some(Some(body)) = skins.get(3) {
             for sub in &mut bind {
@@ -566,7 +619,8 @@ impl SceneActor {
                 vertices.extend(sub.vertex_colors.get(i).copied().unwrap_or([1.0; 4]));
             }
         }
-        let rig = benilla_formats::M2Rig::new(bytes, &bind, &[0, 4]).map_err(|e| e.to_string())?;
+        let rig = benilla_formats::M2Rig::new_with_external(bytes, &bind, ACTOR_CLIPS, skel_bytes, anim_files)
+            .map_err(|e| e.to_string())?;
         if rig.duration(0).is_none() {
             return Err("Actor has no Stand clip".into());
         }
@@ -579,6 +633,55 @@ impl SceneActor {
 }
 
 #[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = Reflect, js_name = get, catch)]
+    fn anim_property(target: &JsValue, key: &JsValue) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(js_name = Uint8Array)]
+    type AnimBytes;
+
+    #[wasm_bindgen(method, getter, js_name = length)]
+    fn anim_length(this: &AnimBytes) -> usize;
+
+    #[wasm_bindgen(method, js_name = subarray, catch)]
+    fn anim_copy(this: &AnimBytes, start: usize, end: usize) -> Result<Vec<u8>, JsValue>;
+}
+
+fn read_actor_anims(buffers: JsValue) -> Result<Vec<(u16, u16, Vec<u8>)>, JsValue> {
+    use wasm_bindgen::JsCast;
+    if buffers.is_null() || buffers.is_undefined() {
+        return Ok(Vec::new());
+    }
+    if !buffers.is_array() {
+        return Err(js("Expected an array of actor animation files"));
+    }
+    let property = |object: &JsValue, key: &str| anim_property(object, &JsValue::from_str(key));
+    let length = property(&buffers, "length")?.as_f64().unwrap_or_default() as u32;
+    let mut files = Vec::new();
+    let mut total = 0;
+    for i in 0..length {
+        let entry = anim_property(&buffers, &JsValue::from(i))?;
+        let id = |key| {
+            property(&entry, key)?
+                .as_f64()
+                .filter(|n| (0.0..=f64::from(u16::MAX)).contains(n) && n.fract() == 0.0)
+                .map(|n| n as u16)
+                .ok_or_else(|| js("Invalid actor animation ID"))
+        };
+        let (anim_id, sub_id) = (id("animId")?, id("subAnimId")?);
+        let bytes = property(&entry, "bytes")?.dyn_into::<AnimBytes>()
+            .map_err(|_| js("Actor animation bytes must be a Uint8Array"))?;
+        let len = bytes.anim_length();
+        if len == 0 || len > MAX_FILE - total {
+            return Err(js("Actor animation files are empty or exceed 64 MiB total"));
+        }
+        total += len;
+        files.push((anim_id, sub_id, bytes.anim_copy(0, len)?));
+    }
+    Ok(files)
+}
+
+#[wasm_bindgen]
 impl SceneActor {
     pub fn create(
         bytes: &[u8],
@@ -588,6 +691,24 @@ impl SceneActor {
     ) -> Result<SceneActor, JsValue> {
         let geosets = parse_geosets(geosets.as_deref().unwrap_or("")).map_err(js)?;
         Self::decode(bytes, path, skins, geosets).map_err(js)
+    }
+
+    /// `anim_buffers` is null/undefined or an array of
+    /// `{ animId: number, subAnimId: number, bytes: Uint8Array }` entries.
+    pub fn create_md21(
+        bytes: &[u8],
+        skin_bytes: Option<Vec<u8>>,
+        skel_bytes: Option<Vec<u8>>,
+        anim_buffers: JsValue,
+        path: &str,
+        skins: &str,
+        geosets: Option<String>,
+    ) -> Result<SceneActor, JsValue> {
+        let geosets = parse_geosets(geosets.as_deref().unwrap_or("")).map_err(js)?;
+        let owned = read_actor_anims(anim_buffers)?;
+        let anim_files: Vec<_> = owned.iter().map(|(id, sub, b)| (*id, *sub, b.as_slice())).collect();
+        Self::decode_with_external(bytes, skin_bytes.as_deref(), skel_bytes.as_deref(), &anim_files, path, skins, geosets)
+            .map_err(js)
     }
 
     /// Clip length in seconds; `0` when the model lacks it.
@@ -677,6 +798,9 @@ impl SceneRoot {
                         uvs: liquid.depths.iter().map(|&depth| [depth, 0.0]).collect(),
                         indices: liquid.indices,
                         texture: None,
+                        tex_index: None,
+                        tex_type: None,
+                        tex_fdid: None,
                         skin_slot: None,
                         geoset_id: 0,
                         char_slot: None,

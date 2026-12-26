@@ -67,6 +67,9 @@ fn remap_submesh(
             uvs,
             indices,
             texture,
+            tex_index: None,
+            tex_type: None,
+            tex_fdid: None,
             // The per-batch fields start at their defaults; the M2 and WMO paths set their own.
             skin_slot: None,
             geoset_id: 0,

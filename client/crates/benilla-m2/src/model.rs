@@ -31,6 +31,16 @@ pub enum M2TextureType {
 }
 
 impl M2TextureType {
+    pub fn to_u32(self) -> u32 {
+        match self {
+            Self::Hardcoded => 0,
+            Self::Monster1 => 11,
+            Self::Monster2 => 12,
+            Self::Monster3 => 13,
+            Self::Other(v) => v,
+        }
+    }
+
     pub(crate) fn from_u32(v: u32) -> Self {
         match v {
             0 => Self::Hardcoded,
@@ -55,6 +65,8 @@ pub struct M2Texture {
     /// Address mode on V (`flags & 0x2`).
     pub wrap_y: bool,
     pub filename: M2ArrayString,
+    /// Texture FileDataID from TXID, or zero when there is none.
+    pub fdid: u32,
 }
 
 /// M2 material render flags (`& 0x01` = unlit/emissive, `& 0x04` = two-sided).
@@ -89,13 +101,18 @@ impl M2BoneFlags {
     }
 }
 
-/// One M2 bone: keyBoneId i32 @+0x00, flags @+0x04, parent i16 @+0x08, pivot C3 @+0x60.
+/// One M2 bone.
 pub struct M2Bone {
     /// `KeyBoneID`, `-1` for none: 0/1 arms L/R, 2/3 shoulders L/R, 4 spine low, 5 waist, 6 head…
     pub key_bone: i16,
     pub flags: M2BoneFlags,
     /// Parent bone index, `-1` for a root.
     pub parent: i16,
+    pub submesh: u16,
+    pub bone_name_crc: u32,
+    pub translation: M2Vec3Track,
+    pub rotation: M2QuatTrack,
+    pub scaling: M2Vec3Track,
     pub pivot: C3,
 }
 impl M2Bone {
@@ -205,8 +222,22 @@ pub struct M2Camera {
     pub roll: M2ScalarSplineTrack,
 }
 
+/// One AFID reference to an external animation file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct M2AnimFileId {
+    pub anim_id: u16,
+    pub sub_anim_id: u16,
+    pub fdid: u32,
+}
+
 /// The parsed model.
 pub struct M2Model {
+    pub is_md21: bool,
+    pub sfid: Vec<u32>,
+    pub txid: Vec<u32>,
+    pub afid: Vec<M2AnimFileId>,
+    pub skid: Option<u32>,
+    pub num_skin_profiles: u32,
     pub vertices: Vec<M2Vertex>,
     pub textures: Vec<M2Texture>,
     pub materials: Vec<M2Material>,
@@ -255,7 +286,7 @@ pub struct M2Model {
     pub playable_animation_lookup: Vec<M2PlayableAnim>,
     /// The embedded skin profiles' `(count, file_offset)`.
     pub(crate) views: (u32, u32),
-    pub(crate) version: u32,
+    pub version: u32,
 }
 
 impl M2Model {

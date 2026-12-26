@@ -1,4 +1,235 @@
 use super::*;
+use benilla_formats::parse_m2_render_submeshes;
+
+fn array(b: &mut [u8], field: usize, count: u32, start: usize) {
+    b[field..field + 4].copy_from_slice(&count.to_le_bytes());
+    b[field + 4..field + 8].copy_from_slice(&(start as u32).to_le_bytes());
+}
+
+fn add_array(b: &mut Vec<u8>, field: usize, count: u32, data: &[u8]) -> usize {
+    let start = b.len();
+    array(b, field, count, start);
+    b.extend_from_slice(data);
+    start
+}
+
+fn chunk(b: &mut Vec<u8>, magic: &[u8; 4], data: &[u8]) {
+    b.extend_from_slice(magic);
+    b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    b.extend_from_slice(data);
+}
+
+fn native_skin(level: u16) -> Vec<u8> {
+    let bank = usize::from(level) << 16;
+    let mut b = vec![0; 48];
+    b[..4].copy_from_slice(b"SKIN");
+    add_array(&mut b, 4, 3, &[0, 0, 1, 0, 2, 0]);
+    let tris = add_array(&mut b, 12, (bank + 3) as u32, &vec![0; (bank + 3) * 2]);
+    b[tris + bank * 2..tris + (bank + 3) * 2].copy_from_slice(&[0, 0, 1, 0, 2, 0]);
+    let section = add_array(&mut b, 28, 1, &[0; 48]);
+    b[section + 2..section + 4].copy_from_slice(&level.to_le_bytes());
+    b[section + 6] = 3;
+    b[section + 10] = 3;
+    let batch = add_array(&mut b, 36, 1, &[0; 24]);
+    b[batch + 14] = 1;
+    b
+}
+
+fn native_md20(level: u16) -> Vec<u8> {
+    let bank = usize::from(level) << 16;
+    let mut b = vec![0; 0x108];
+    b[..4].copy_from_slice(b"MD20");
+    b[4..8].copy_from_slice(&272u32.to_le_bytes());
+    b[0x44] = 1;
+    let vertices = add_array(&mut b, 0x3c, (bank + 3) as u32, &vec![0; (bank + 3) * 48]);
+    for (i, p) in [[10.0f32, 0.0, 0.0], [11.0, 0.0, 0.0], [10.0, 1.0, 0.0]].iter().enumerate() {
+        let v = vertices + i * 48;
+        for (axis, value) in p.iter().enumerate() {
+            b[v + axis * 4..v + axis * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        b[v + 12] = 255;
+        b[v + 28..v + 32].copy_from_slice(&1.0f32.to_le_bytes());
+    }
+    add_array(&mut b, 0x50, 2, &[0; 32]);
+    add_array(&mut b, 0x80, 1, &1u16.to_le_bytes());
+    b
+}
+
+fn native_md21(payload: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    chunk(&mut bytes, b"MD21", payload);
+    chunk(&mut bytes, b"TXID", &[0, 0, 0, 0, 0x34, 0x12, 0, 0]);
+    bytes
+}
+
+#[test]
+fn md21_model_exports_texture_metadata_and_banked_mesh_with_collision() {
+    let mut payload = native_md20(1);
+    add_array(&mut payload, 0xd8, 3, &[0, 0, 1, 0, 2, 0]);
+    let hull: Vec<_> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .into_iter().flat_map(f32::to_le_bytes).collect();
+    add_array(&mut payload, 0xe0, 3, &hull);
+    let model = SceneModel::decode_m2_with_skin(
+        &native_md21(&payload), Some(&native_skin(1)), "fixture.m2", "[]", false, None,
+    ).unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&model.metadata()).unwrap();
+    let batch = &meta["batches"][0];
+    assert_eq!(batch["texIndex"], 1);
+    assert_eq!(batch["texType"], 0);
+    assert_eq!(batch["texFdid"], 0x1234);
+    assert!(batch["texture"].is_null());
+    assert_eq!(model.indices(), [0, 1, 2]);
+    assert_eq!(&model.vertices()[..3], &[10.0, 0.0, 0.0]);
+    assert_eq!(&model.vertices()[12..15], &[11.0, 0.0, 0.0]);
+    assert_eq!(model.collision_indices(), [0, 1, 2]);
+    assert_eq!(model.collision_vertices(), [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+}
+
+const NATIVE_CLIPS: [(u16, u16, u32); 3] = [(0, 1, 1000), (4, 2, 800), (5, 3, 400)];
+
+#[test]
+fn md21_alpha_keeps_batches_visible_in_empty_sequence_slots() {
+    let mut payload = native_md20(0);
+    native_sequences(&mut payload, 0x1c, [0x20; 3]);
+    let color = add_array(&mut payload, 0x48, 1, &[0; 40]);
+    let alpha = color + 20;
+    payload[alpha + 2..alpha + 4].copy_from_slice(&0xffffu16.to_le_bytes());
+    let times = add_array(&mut payload, alpha + 4, 3, &[0; 24]);
+    let values = add_array(&mut payload, alpha + 12, 3, &[0; 24]);
+    let time = add_array(&mut payload, times, 1, &[0; 4]);
+    let value = add_array(&mut payload, values, 1, &[0; 2]);
+    let skin = native_skin(0);
+    let parse = |b: &[u8]| parse_m2_render_submeshes_with_skin(&native_md21(b), Some(&skin), "", &[]).unwrap();
+    let batches = parse(&payload);
+    assert_eq!(batches.len(), 1);
+    let anim = batches[0].alpha_anim.as_ref().unwrap();
+    assert_eq!(anim.sample(Some(0), 0.0, 0.0), 0.0);
+    assert_eq!(anim.sample(Some(1), 0.0, 0.0), 1.0);
+    assert_eq!(anim.sample(Some(2), 0.0, 0.0), 1.0);
+
+    for i in 1..3 {
+        array(&mut payload, times + i * 8, 1, time);
+        array(&mut payload, values + i * 8, 1, value);
+    }
+    assert!(parse(&payload).is_empty());
+}
+
+fn native_sequences(b: &mut Vec<u8>, field: usize, flags: [u32; 3]) {
+    let start = add_array(b, field, 3, &[0; 64 * 3]);
+    for (i, ((id, sub, ms), flag)) in NATIVE_CLIPS.into_iter().zip(flags).enumerate() {
+        let record = start + i * 64;
+        b[record..record + 2].copy_from_slice(&id.to_le_bytes());
+        b[record + 2..record + 4].copy_from_slice(&sub.to_le_bytes());
+        b[record + 4..record + 8].copy_from_slice(&ms.to_le_bytes());
+        b[record + 8..record + 12].copy_from_slice(&(id as f32).to_le_bytes());
+        b[record + 12..record + 16].copy_from_slice(&flag.to_le_bytes());
+    }
+}
+
+fn translation_data(ms: u32, x: f32) -> Vec<u8> {
+    [0, ms].into_iter().flat_map(u32::to_le_bytes)
+        .chain([0.0f32, 0.0, 0.0, x, 0.0, 0.0].into_iter().flat_map(f32::to_le_bytes))
+        .collect()
+}
+
+fn native_bone(b: &mut Vec<u8>, field: usize, external: [bool; 3]) {
+    let bone = add_array(b, field, 1, &[0; 88]);
+    b[bone + 8..bone + 10].copy_from_slice(&(-1i16).to_le_bytes());
+    for track in [0x10, 0x24, 0x38] {
+        b[bone + track + 2..bone + track + 4].copy_from_slice(&0xffffu16.to_le_bytes());
+    }
+    b[bone + 0x10] = 1;
+    let ts = add_array(b, bone + 0x14, 3, &[0; 24]);
+    let vs = add_array(b, bone + 0x1c, 3, &[0; 24]);
+    for (i, (_, _, ms)) in NATIVE_CLIPS.into_iter().enumerate() {
+        let start = if external[i] { 0 } else { b.len() };
+        array(b, ts + i * 8, 2, start);
+        array(b, vs + i * 8, 2, start + 8);
+        if !external[i] {
+            b.extend(translation_data(ms, (i + 1) as f32 * 2.0));
+        }
+    }
+    let rt = add_array(b, bone + 0x28, 3, &[0; 24]);
+    let rv = add_array(b, bone + 0x30, 3, &[0; 24]);
+    add_array(b, rt, 1, &0u32.to_le_bytes());
+    // Zero xyz, unit w in M2CompQuat.
+    add_array(b, rv, 1, &[255, 127, 255, 127, 255, 127, 255, 255]);
+}
+
+#[test]
+fn md21_actor_poses_inline_and_external_stand_walk_run() {
+    let mut payload = native_md20(0);
+    native_sequences(&mut payload, 0x1c, [0x20; 3]);
+    native_bone(&mut payload, 0x2c, [false; 3]);
+    let md21 = native_md21(&payload);
+    let skin = native_skin(0);
+    let inline = SceneActor::decode_with_external(&md21, Some(&skin), None, &[], "a.m2", "[]", None).unwrap();
+
+    let mut bones = vec![0; 8];
+    native_bone(&mut bones, 0, [false, true, true]);
+    let mut sequences = vec![0; 16];
+    add_array(&mut sequences, 0, 1, &900u32.to_le_bytes());
+    native_sequences(&mut sequences, 8, [0x20, 0, 0]);
+    let mut skel = Vec::new();
+    chunk(&mut skel, b"SKL1", &[]);
+    chunk(&mut skel, b"SKB1", &bones);
+    chunk(&mut skel, b"SKS1", &sequences);
+    let walk = translation_data(800, 20.0);
+    let mut run = Vec::new();
+    chunk(&mut run, b"AFM2", &translation_data(400, 60.0));
+    chunk(&mut run, b"AFSB", &translation_data(400, 30.0));
+    let unrelated = translation_data(800, 80.0);
+    let external = SceneActor::decode_with_external(
+        &md21, Some(&skin), Some(&skel), &[(4, 0, &unrelated), (4, 2, &walk), (5, 3, &run)],
+        "a.m2", "[]", None,
+    ).unwrap();
+    let missing = SceneActor::decode_with_external(&md21, Some(&skin), Some(&skel), &[], "a.m2", "[]", None).unwrap();
+    let seq = u32::from_le_bytes(payload[0x20..0x24].try_into().unwrap()) as usize;
+    payload[seq + 64 + 12] = 0;
+    let missing_inline = SceneActor::decode_with_external(
+        &native_md21(&payload), Some(&skin), None, &[], "a.m2", "[]", None,
+    ).unwrap();
+    assert_eq!(missing_inline.pose(4, 0.4).unwrap(), missing_inline.vertices);
+    for (i, (id, _, ms)) in NATIVE_CLIPS.into_iter().enumerate() {
+        for (actor, delta) in [(&inline, [1.0, 2.0, 3.0][i]), (&external, [1.0, 10.0, 15.0][i]), (&missing, [1.0, 0.0, 0.0][i])] {
+            assert_eq!(actor.vertex_count(), 3);
+            assert_eq!(actor.duration(id), ms as f32 / 1000.0);
+            assert_eq!(actor.move_speed(id), id as f32);
+            let start = actor.pose(id, 0.0).unwrap();
+            let mid = actor.pose(id, actor.duration(id) * 0.5).unwrap();
+            assert!(start.iter().chain(&mid).all(|n| n.is_finite()));
+            assert!((mid[0] - start[0] - delta).abs() < 0.001);
+        }
+    }
+    assert!(SceneActor::decode_with_external(&md21, Some(&skin), Some(b"SKB1"), &[], "a.m2", "[]", None).is_err());
+    assert!(SceneActor::decode_with_external(&md21, Some(&skin), Some(&skel), &[(4, 2, b"AFM2")], "a.m2", "[]", None).is_err());
+    assert!(SceneModel::decode_m2_with_skin(&md21, None, "a.m2", "[]", false, None).is_err());
+}
+
+#[test]
+fn md21_actor_uses_alias_target_keys_and_ignores_cycles() {
+    let mut payload = native_md20(0);
+    native_sequences(&mut payload, 0x1c, [0x40, 0x40, 0]);
+    let seq = u32::from_le_bytes(payload[0x20..0x24].try_into().unwrap()) as usize;
+    payload[seq + 0x3c] = 1;
+    payload[seq + 64 + 0x3c] = 2;
+    payload[seq + 128..seq + 130].copy_from_slice(&12u16.to_le_bytes());
+    native_bone(&mut payload, 0x2c, [true; 3]);
+    let skin = native_skin(0);
+    let anim = translation_data(400, 8.0);
+    let decode = |b: &[u8]| SceneActor::decode_with_external(
+        &native_md21(b), Some(&skin), None, &[(12, 3, &anim)], "a.m2", "[]", None,
+    ).unwrap();
+    let actor = decode(&payload);
+    assert_eq!(actor.duration(0), 1.0);
+    assert_eq!(actor.pose(0, 0.2).unwrap()[0], 14.0);
+    assert_eq!(actor.pose(4, 0.2).unwrap()[0], 14.0);
+    for bad_target in [0u8, 255] {
+        payload[seq + 64 + 0x3c] = bad_target;
+        let broken = decode(&payload);
+        assert_eq!(broken.pose(0, 0.2).unwrap(), broken.vertices);
+    }
+}
 
 #[test]
 fn actual_creature_actor_poses_stand_loop_finitely_and_moves() {

@@ -273,6 +273,10 @@ pub struct RenderSubmesh {
     pub indices: Vec<u32>,
     /// `None` for an unfilled creature skin slot ([`Self::skin_slot`]).
     pub texture: Option<String>,
+    /// First stage's M2 texture slot, raw texture type, and optional TXID FileDataID.
+    pub tex_index: Option<u16>,
+    pub tex_type: Option<u32>,
+    pub tex_fdid: Option<u32>,
     /// `Monster1/2/3` as `Some(0/1/2)`, for a skin-less load to fill at spawn.
     pub skin_slot: Option<u8>,
     /// The `skinSectionId` (`group*100 + variant`) the character compositor shows geosets by.
@@ -385,6 +389,9 @@ impl Default for RenderSubmesh {
             uvs: Vec::new(),
             indices: Vec::new(),
             texture: None,
+            tex_index: None,
+            tex_type: None,
+            tex_fdid: None,
             skin_slot: None,
             geoset_id: 0,
             char_slot: None,
