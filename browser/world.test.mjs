@@ -377,6 +377,24 @@ test('replay sky sync advances the sun, daylight and sky uniforms despite the du
   });
 });
 
+test('flight cameras draw a shadow only for a visible replay character when shadows are enabled',()=>{
+  withReplayRenderer((renderer,draw)=>{
+    let shadows=0;
+    renderer.drawShadow=()=>shadows++;
+    draw(0);
+    assert.equal(shadows,0);
+    renderer.timelapsePlayer={pos:[0,0,0],yaw:0,scale:1,
+      craft:{asset:{batches:[]},instance:{id:'prop:timelapse:player',craft:true}}};
+    draw(0);
+    assert.equal(shadows,1);
+    draw(0,{shadows:false});
+    assert.equal(shadows,1);
+    renderer.timelapseState.hideNpcs=true;
+    draw(0);
+    assert.equal(shadows,1);
+  });
+});
+
 test('GPU scene budget retains a nearest-first prefix below two million triangles',()=>{
   const instances=Array.from({length:12},(_,id)=>({id,key:'model'}));
   const assets=new Map([['model',{batches:[{indexCount:600000}]}]]);

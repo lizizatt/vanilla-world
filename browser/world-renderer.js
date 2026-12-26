@@ -337,7 +337,7 @@ if(batch.beam&&instance.craft&&beam)u.set(beam,base+56);else u.fill(0,base+56,ba
       if(pf.globe>0)this.drawLights(pass,pf);
     }
     pass.end();
-    if(!this.cameraBlocked&&!flight&&settings.shadows!==false) {
+    if(!this.cameraBlocked&&(!flight||(this.timelapsePlayer&&!this.timelapseState?.hideNpcs))&&settings.shadows!==false) {
       const shadowPass=encoder.beginRenderPass({colorAttachments:[{view:this.context.getCurrentTexture().createView(),loadOp:'load',storeOp:'store'}]});
       this.drawShadow(shadowPass,state,near);shadowPass.end();
     }
