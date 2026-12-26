@@ -145,6 +145,7 @@ export class TerrainStream {
         try {
           let mips=this.cache.get(path);
           if(mips){this.cacheHits++;}
+          else if(path==='')mips=terrainMips({width:1,height:1,rgba:Uint8Array.of(161,150,102,255)});
           else {
             mips=this.source.readTexture?(await this.source.readTexture(path,'mips',shouldDefer)).mips
               :terrainMips(this.decode(await this.source.read(path,{shouldDefer})));

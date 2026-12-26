@@ -246,6 +246,120 @@ fn rejects_corrupt_and_oversize_inputs() {
 }
 
 #[test]
+fn terrain_material_accepts_untextured_chunks_and_clamps_authored_layers() {
+    let tile = material_adt(&[0, 6, 0]);
+    assert_eq!(
+        tile.chunks
+            .iter()
+            .map(|c| c.layer_textures.len())
+            .collect::<Vec<_>>(),
+        [0, 6, 0]
+    );
+    let material = TerrainMaterial::build(&tile, 32, 32).unwrap();
+    assert_eq!(
+        material.paths,
+        ["", "tileset\\a.blp", "b.blp", "c.blp", "d.blp"]
+    );
+    for (chunk, expected) in [[0.0; 4], [1.0, 2.0, 3.0, 4.0], [0.0; 4]]
+        .iter()
+        .enumerate()
+    {
+        let vertices = &material.vertices[chunk * 145 * 13..(chunk + 1) * 145 * 13];
+        for v in vertices.as_chunks::<13>().0 {
+            assert_eq!(&v[8..12], expected);
+            assert_eq!(v[12], chunk as f32);
+        }
+    }
+    assert_eq!(material.indices.len(), 3 * 768);
+    assert_eq!(&material.masks[..4], &[0, 0, 0, 0]);
+    assert_eq!(&material.masks[16384..16388], &[17, 34, 51, 0]);
+    assert_eq!(&material.masks[32768..32772], &[0, 0, 0, 0]);
+}
+
+#[test]
+fn entirely_untextured_terrain_has_one_builtin_layer() {
+    let tile = material_adt(&[0, 0]);
+    let mut staged = TerrainMaterial::begin(&tile, 32, 32).unwrap();
+    assert!(!staged.step(&tile, 32, 32).unwrap());
+    assert!(staged.step(&tile, 32, 32).unwrap());
+    assert_eq!(staged.paths, [""]);
+    assert_eq!(staged.indices.len(), 2 * 768);
+    assert!(staged
+        .vertices
+        .as_chunks::<13>()
+        .0
+        .iter()
+        .all(|v| v[8..12] == [0.0; 4]));
+    assert!(staged.masks.iter().all(|&v| v == 0));
+}
+
+#[test]
+fn tolerant_terrain_layers_do_not_bypass_other_stream_validation() {
+    for layers in [0, 6] {
+        let tile = material_adt(&[layers]);
+        for corrupt in 0..4 {
+            let mut tile = tile.clone();
+            let chunk = &mut tile.chunks[0];
+            match corrupt {
+                0 => {
+                    chunk.normals.pop();
+                }
+                1 => {
+                    chunk.uvs.pop();
+                }
+                2 => chunk.alpha_map = Some(vec![0]),
+                _ => chunk.shadow = Some(vec![0]),
+            }
+            assert_eq!(
+                TerrainMaterial::build(&tile, 32, 32).err().as_deref(),
+                Some("Invalid terrain material streams in chunk 0")
+            );
+        }
+    }
+}
+
+fn material_adt(layer_counts: &[usize]) -> benilla_formats::TileMesh {
+    fn chunk(out: &mut Vec<u8>, magic: &[u8; 4], payload: &[u8]) {
+        out.extend(magic);
+        out.extend((payload.len() as u32).to_le_bytes());
+        out.extend(payload);
+    }
+    fn sub(out: &mut Vec<u8>, offset: usize, magic: &[u8; 4], payload: &[u8]) {
+        let start = out.len() as u32;
+        out[offset..offset + 4].copy_from_slice(&start.to_le_bytes());
+        chunk(out, magic, payload);
+    }
+    let mut adt = Vec::new();
+    chunk(&mut adt, b"REVM", &18u32.to_le_bytes());
+    chunk(
+        &mut adt,
+        b"XETM",
+        b"Tileset/A.BLP\0b.blp\0c.blp\0d.blp\0e.blp\0f.blp\0",
+    );
+    for (col, &count) in layer_counts.iter().enumerate() {
+        let mut mcnk = vec![0u8; 128];
+        mcnk[4..8].copy_from_slice(&(col as u32).to_le_bytes());
+        let west = -(col as f32) * crate::voyage::TILE as f32 / 16.0;
+        mcnk[0x6c..0x70].copy_from_slice(&west.to_le_bytes());
+        sub(&mut mcnk, 0x14, b"TVCM", &[0; 145 * 4]);
+        sub(&mut mcnk, 0x18, b"RNCM", &[0, 0, 127].repeat(145));
+        if count > 0 {
+            let mut mcly = vec![0; 16 * count];
+            for (i, layer) in mcly.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                layer[..4].copy_from_slice(&(i as u32).to_le_bytes());
+                layer[8..12].copy_from_slice(&(i.saturating_sub(1) as u32 * 2048).to_le_bytes());
+            }
+            sub(&mut mcnk, 0x1c, b"YLCM", &mcly);
+            let mcal: Vec<u8> = (1..count).flat_map(|i| [i as u8 * 0x11; 2048]).collect();
+            mcnk[0x28..0x2c].copy_from_slice(&(mcal.len() as u32).to_le_bytes());
+            sub(&mut mcnk, 0x24, b"LACM", &mcal);
+        }
+        chunk(&mut adt, b"KNCM", &mcnk);
+    }
+    adt_to_tile_mesh(&adt).unwrap()
+}
+
+#[test]
 fn authored_terrain_material_streams_match_native_layers_masks_normals_and_holes() {
     let data = benilla_formats::wow_data_or_skip!();
     let mut chain = benilla_formats::Chain::open(&data).unwrap();
