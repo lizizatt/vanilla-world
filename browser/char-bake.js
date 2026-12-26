@@ -30,7 +30,8 @@ export function assignBatchTextures(batches,{txid=[],eyeTexIndices=[],eyeTexFdid
     const fdid=batch.texFdid||txid[batch.texIndex];
     const {skin,hair,eyes}=characterTextureKeys;
     const isEye=eyeTexIndices.includes(batch.texIndex)||eyeTexFdids.includes(fdid)||/eyes?|eyeglow/i.test(batch.texture??'');
-    const texture=batch.texType===1?skin:batch.texType===6?hair:isEye?eyes:path;
+    const isHair=batch.texType===6||(batch.texType===7&&batch.blend!=='add');
+    const texture=batch.texType===1?skin:isHair?hair:isEye?eyes:path;
     return {...batch,texture};
   });
 }
@@ -67,7 +68,7 @@ export function geosetsForEquipment(eq, gearManifest) {
   return geosets;
 }
 
-// WoW 512x512 character texture UV regions (Classic 1.12.1 CharComponentTextureLayouts).
+// Classic 1.12.1 512x512 CharComponentTextureLayouts UV regions.
 const REGIONS = Object.freeze({
   armUpper:   [0,   0,   256, 128], // slot 5/4
   armLower:   [0,   128, 256, 128], // slot 9/10/5
@@ -77,6 +78,19 @@ const REGIONS = Object.freeze({
   legUpper:   [256, 256, 256, 128], // slot 7/5
   legLower:   [256, 384, 256, 64],  // slot 8/7
   foot:       [256, 448, 256, 64],  // slot 8
+});
+
+// Retail/MD21 HD 512x512 UV regions (body/armor on left half x: 0..256; face/head on right half x: 256..512).
+const HD_REGIONS = Object.freeze({
+  armUpper:   [0,   0,   128, 128],
+  armLower:   [0,   128, 128, 128],
+  hand:       [0,   256, 128, 64],
+  torsoUpper: [128, 0,   128, 128],
+  torsoLower: [128, 128, 128, 128],
+  legUpper:   [0,   256, 256, 128],
+  legLower:   [0,   384, 256, 64],
+  foot:       [0,   448, 256, 64],
+  beltBand:   [0,   224, 256, 32],
 });
 
 function fillRect(rgba, w, x0, y0, rw, rh, rgb, trimRgb) {
@@ -195,24 +209,25 @@ export function bakeCharacterSkin(eq, gearManifest, width = 512, height = 512, b
   const bracers = items[eq[9]];
   const gloves = items[eq[10]];
 
+  const reg = gearManifest?.skyElfNative ? HD_REGIONS : REGIONS;
   const goldTrim = [0.88, 0.74, 0.34];
   const creamTrim = [0.82, 0.76, 0.62];
-  fillRect(rgba, width, ...REGIONS.torsoUpper, chest.color, goldTrim);
-  fillRect(rgba, width, ...REGIONS.armUpper, chest.color, goldTrim);
-  fillRect(rgba, width, ...REGIONS.armLower, bracers ? bracers.color : chest.color, goldTrim);
-  fillRect(rgba, width, ...REGIONS.torsoLower, chest.color, goldTrim);
-  // Belt sash across the waist band of torsoLower (y: 192..224)
-  fillRect(rgba, width, 256, 192, 256, 32, belt.color, goldTrim);
+  fillRect(rgba, width, ...reg.torsoUpper, chest.color, goldTrim);
+  fillRect(rgba, width, ...reg.armUpper, chest.color, goldTrim);
+  fillRect(rgba, width, ...reg.armLower, bracers ? bracers.color : chest.color, goldTrim);
+  fillRect(rgba, width, ...reg.torsoLower, chest.color, goldTrim);
+  // Belt sash across the waist band of torsoLower
+  fillRect(rgba, width, ...(reg.beltBand || [256, 192, 256, 32]), belt.color, goldTrim);
   if (chest.isRobe) {
-    fillRect(rgba, width, ...REGIONS.legUpper, chest.color, goldTrim);
-    fillRect(rgba, width, ...REGIONS.legLower, chest.color, goldTrim);
+    fillRect(rgba, width, ...reg.legUpper, chest.color, goldTrim);
+    fillRect(rgba, width, ...reg.legLower, chest.color, goldTrim);
   } else {
-    fillRect(rgba, width, ...REGIONS.legUpper, legs.color, goldTrim);
-    fillRect(rgba, width, ...REGIONS.legLower, legs.color, goldTrim);
+    fillRect(rgba, width, ...reg.legUpper, legs.color, goldTrim);
+    fillRect(rgba, width, ...reg.legLower, legs.color, goldTrim);
   }
   if (gloves) {
-    fillRect(rgba, width, ...REGIONS.hand, gloves.color, goldTrim);
+    fillRect(rgba, width, ...reg.hand, gloves.color, goldTrim);
   }
-  fillRect(rgba, width, ...REGIONS.foot, boots.color, creamTrim);
+  fillRect(rgba, width, ...reg.foot, boots.color, creamTrim);
   return rgba;
 }

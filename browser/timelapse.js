@@ -44,20 +44,38 @@ function bindSkyElfTextures(asset,textures,eq,gearManifest) {
   const available=new Map(textures.map(t=>[t.key,t]));
   const find=(part,batch)=>available.get(`wowf\\tex\\skyelf_${part}.blp`)??(batch&&
     available.get(batchTexturePath(batch,options?.txid)?.replaceAll('/','\\').toLowerCase()));
+  // Drop additive Void Elf hair-tentacle overlays and unequipped cloak batches on MD21
+  asset.batches = asset.batches.filter(b =>
+    !(b.blend === 'add' && (b.texType === 7 || b.texType === 0)) && !(b.texType === 2 && !eq[15])
+  );
   const assigned=assignBatchTextures(asset.batches,options);
   const partBatch=key=>asset.batches[assigned.findIndex(b=>b.texture===key)];
   const baseSkin=find('skin',partBatch(skin));
   if(partBatch(skin))available.set(skin,{key:skin,width:512,height:512,rgba:bakeCharacterSkin(eq,gearManifest,512,512,baseSkin)});
   if(partBatch(hair)){
-    const texture=find('hair',partBatch(hair))??{width:1,height:1,rgba:Uint8Array.of(219,193,153,255)};
-    available.set(hair,{...texture,key:hair});
+    const src=find('hair',partBatch(hair));
+    const w=src?.width||256,h=src?.height||256,rgba=new Uint8Array(w*h*4);
+    for(let y=0;y<h;y++){
+      const v=y/h,root=0.90+0.10*Math.min(1,v*3);
+      for(let x=0;x<w;x++){
+        const i=(y*w+x)*4;
+        const lum=src?.rgba?(0.55+0.45*((src.rgba[i]*0.3+src.rgba[i+1]*0.59+src.rgba[i+2]*0.11)/255)):(0.85+0.15*Math.sin((x/w)*Math.PI*28));
+        rgba[i]=Math.min(255,Math.round(228*lum*root));
+        rgba[i+1]=Math.min(255,Math.round(192*lum*root));
+        rgba[i+2]=Math.min(255,Math.round(118*lum*root));
+        rgba[i+3]=255;
+      }
+    }
+    available.set(hair,{key:hair,width:w,height:h,rgba});
   }
   const eyeTexture=find('eyes',partBatch(eyes));
   if(eyeTexture)available.set(eyes,{...eyeTexture,key:eyes});
   asset.batches=assigned.map((batch,i)=>{
-    if(available.has(batch.texture?.replaceAll('/','\\').toLowerCase()))return batch;
+    const out={...batch,emissive:false};
+    if(out.texture===hair||out.texture===skin)out.alphaCutoff=0;
+    if(available.has(out.texture?.replaceAll('/','\\').toLowerCase()))return out;
     const original=asset.batches[i],path=batchTexturePath(original,options?.txid);
-    return {...batch,texture:available.has(path?.replaceAll('/','\\').toLowerCase())?path:original.texture};
+    return {...out,texture:available.has(path?.replaceAll('/','\\').toLowerCase())?path:original.texture};
   });
   const used=new Set(asset.batches.map(b=>b.texture?.replaceAll('/','\\').toLowerCase()));
   return {baseSkin,textures:[...available.values()].filter(t=>used.has(t.key))};
