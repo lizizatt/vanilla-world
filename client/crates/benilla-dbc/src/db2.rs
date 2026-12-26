@@ -742,7 +742,7 @@ fn parse_fields(
         .as_chunks::<4>()
         .0
         .iter()
-        .zip(infos.chunks_exact(STORAGE_INFO_LEN))
+        .zip(infos.as_chunks::<STORAGE_INFO_LEN>().0.iter())
     {
         let offset_bits = usize::from(u16::from_le_bytes([info[0], info[1]]));
         let size_bits = usize::from(u16::from_le_bytes([info[2], info[3]]));
