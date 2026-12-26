@@ -415,7 +415,7 @@ fn typed_rows_read_scalars_arrays_and_strings() {
     assert_eq!(row.u16(1).unwrap(), 0xFFFE);
     assert_eq!(row.i32(1).unwrap(), -2);
     assert_eq!(row.array::<i32>(1).unwrap(), [-2, 7]);
-    assert_eq!(row.u8(1), Err(Error::OutOfRange(1)));
+    assert_eq!(row.u8(1).unwrap(), 0xFE);
     assert_eq!(row.u32(3), Err(Error::OutOfRange(3)));
     let row = table.row(20).unwrap();
     assert_eq!(row.u8(1).unwrap(), 3);
@@ -423,4 +423,28 @@ fn typed_rows_read_scalars_arrays_and_strings() {
     assert_eq!(row.array::<u16>(1).unwrap(), [3, 4]);
     assert_eq!(row.f32(2).unwrap(), -2.0);
     assert!(matches!(table.row(13), Err(Error::UnknownId(13))));
+}
+
+#[test]
+fn narrow_reads_ignore_junk_above_a_pallet_words_width() {
+    let mut field = packed(3, 0, 1);
+    field.extra = 4;
+    let table = T {
+        magic: b"WDC4",
+        flags: 0,
+        record_size: 4,
+        fields: vec![packed(1, 8, 8), field],
+        pallet: vec![0xABCD_05A0],
+        common: vec![],
+        sections: vec![S {
+            record_count: 1,
+            records: le(&[1 << 8]),
+            ..S::default()
+        }],
+    };
+    let table = Db2Table::parse(table.build(), &[]).unwrap();
+    let row = table.row(1).unwrap();
+    assert_eq!(row.u16(1).unwrap(), 0x05A0);
+    assert_eq!(row.u8(1).unwrap(), 0xA0);
+    assert_eq!(row.u32(1).unwrap(), 0xABCD_05A0);
 }

@@ -4,20 +4,27 @@ use super::{Cell, Db2, Error, Result};
 
 /// A numeric type a field element can be read as.
 pub trait Db2Value: Sized {
-    /// `None` if the stored value does not fit.
+    /// `None` if the stored value does not fit. `u8` and `u16` keep the low bits, as pallet and
+    /// common words are 32 bits wide whatever the column's type and may carry junk above it.
     fn from_cell(cell: Cell) -> Option<Self>;
 }
 
-macro_rules! unsigned_value {
+macro_rules! narrow_value {
     ($($ty:ty),*) => {$(
         impl Db2Value for $ty {
             fn from_cell(cell: Cell) -> Option<Self> {
-                cell.unsigned().try_into().ok()
+                Some(cell.unsigned() as $ty)
             }
         }
     )*};
 }
-unsigned_value!(u8, u16, u32);
+narrow_value!(u8, u16);
+
+impl Db2Value for u32 {
+    fn from_cell(cell: Cell) -> Option<Self> {
+        cell.unsigned().try_into().ok()
+    }
+}
 
 impl Db2Value for i32 {
     fn from_cell(cell: Cell) -> Option<Self> {

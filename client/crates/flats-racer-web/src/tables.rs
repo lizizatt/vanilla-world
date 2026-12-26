@@ -67,7 +67,7 @@ fn light_row(row: Db2Row) -> Result<(u32, LightRow)> {
     for (value, field) in fog.iter_mut().zip(FOG_FIELDS) {
         *value = row.f32(field).map_err(text)?;
     }
-    let params = row.u32(1).map_err(text)?;
+    let params = u32::from(row.u16(1).map_err(text)?);
     let time = f32::from(row.u16(2).map_err(text)?);
     Ok((params, LightRow { time, colors, fog }))
 }
@@ -75,12 +75,13 @@ fn light_row(row: Db2Row) -> Result<(u32, LightRow)> {
 fn light_params(row: Db2Row) -> Result<Value> {
     let float = |field| row.f32(field).map_err(text);
     let uint = |field| row.u32(field).map_err(text);
+    let byte = |field| row.u8(field).map_err(text);
     Ok(json!({
         "id": row.id(),
         "override_sun_position": row.array::<f32>(1).map_err(text)?,
-        "highlight_sky": uint(2)?,
-        "light_skybox_id": uint(3)?,
-        "cloud_type_id": uint(4)?,
+        "highlight_sky": byte(2)?,
+        "light_skybox_id": row.u16(3).map_err(text)?,
+        "cloud_type_id": byte(4)?,
         "glow": float(5)?,
         "water_shallow_alpha": float(6)?,
         "water_deep_alpha": float(7)?,
