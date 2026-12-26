@@ -25,6 +25,7 @@ import {installGarage} from './app-garage.js';
 import {installRace} from './app-race.js';
 import {installFrame} from './app-frame.js';
 import {installLaunch} from './app-launch.js';
+import {installTimelapse} from './timelapse.js';
 import {createWorldTest} from './app-hooks.js';
 const app={};
 const $=id=>document.getElementById(id);const canvas=$('world');const keys=new Set();
@@ -90,6 +91,8 @@ const client=new WorldClient(data=>{
     else if(data.event==='sky-dome')app.renderer.setSkyDome(data);
     else if(data.event==='worldmap'||data.event==='worldmap-tiles')mapPanel.event(data);
     else if(data.event==='hud-art')app.flightHud?.art(data);
+    else if(data.event==='item-icons')app.timelapse?.onItemIcons(data.icons);
+    else if(data.event==='precache-progress')app.timelapse?.onPrecacheProgress(data);
     else if(data.event==='loading-art')loadingArt.event(data);
     else if(data.event==='loading-art-warning'){
       console.warn(data.message);
@@ -112,14 +115,15 @@ const client=new WorldClient(data=>{
   }
 },error=>{app.running=false;app.fail(error);},()=>app.running&&!app.busy&&!app.arriving&&!document.hidden&&!app.frozenPresentation);
 Object.assign(app,{canvas,keys,input,audio,cameraCollision,evidence,defaults,settings,gib,gibMem,loading,loadingArt,mapPanel,music,client});
+const isReplayApp=document.documentElement.dataset.app==='replay'||new URLSearchParams(location.search).has('replay');
 installHud(app);
 installSettings(app);
 installLoading(app);
 installPose(app);
 installInput(app);
-installGarage(app);
-installRace(app);
-installLaunch(app);
+if(!isReplayApp){installGarage(app);installRace(app);installLaunch(app);}
+else{app.renderGarage=()=>{};app.garage={open:false};app.raceMenu=$('race-menu');app.withOverrides=async list=>list;app.applySkin=()=>{};app.raceAgain=()=>{};app.wreckLocked=()=>false;app.launch={cancel:async()=>{}};}
+installTimelapse(app);
 installFrame(app);
 async function start() {
   try {
@@ -151,6 +155,7 @@ async function start() {
         $('permission').textContent='Click to allow reading your remembered folder.';}
     }
     if(new URLSearchParams(location.search).has('test'))window.worldTest=createWorldTest(app);
+    if(isReplayApp&&app.timelapse){app.timelapse.open();}
     requestAnimationFrame(app.frame);
   } catch(error){app.fail(error);}
 }

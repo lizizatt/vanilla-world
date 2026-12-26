@@ -12,7 +12,10 @@ export const SCENE_LIMITS = Object.freeze({
 });
 // Hard ceilings a memory budget may raise the defaults to; bytes (not counts) are the working constraint.
 export const SCENE_CEILING = Object.freeze({
-  ...SCENE_LIMITS, assets: 2048, textures: 2048, bytes: 3072 * MIB, distantTiles: 96,
+  ...SCENE_LIMITS, assets: 2048, textures: 2048, bytes: 3072 * MIB, distantTiles: 96, instances: 4096, distantRadius: 14000,
+});
+export const REPLAY_SCENE_LIMITS = Object.freeze({
+  ...SCENE_CEILING, bytes: 1536 * MIB, radius: 2200, distantRadius: 14000, nearTiles: 32, distantTiles: 96, instances: 4096,
 });
 
 export function modelPath(path) {
@@ -405,7 +408,7 @@ export class SceneStream {
     if(this.asyncVisuals)this.timings.collisionSelectionMax=Math.max(this.timings.collisionSelectionMax||0,performance.now()-start);
   }
   *selectionSteps(map, position, predicted = position, collisionRadius = 32, collisionVerticalRadius = collisionRadius, mode) {
-    if (![0, 1].includes(map) || !finite(position, 3) || !finite(predicted, 3) ||
+    if (!Number.isInteger(map) || map < 0 || !finite(position, 3) || !finite(predicted, 3) ||
       !Number.isFinite(collisionRadius) || collisionRadius < 0 ||
       !Number.isFinite(collisionVerticalRadius) || collisionVerticalRadius < 0) throw new Error('Invalid scene observer');
     this.map = map; this.position = position; this.predicted = predicted; this.clock++;

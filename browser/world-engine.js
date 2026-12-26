@@ -4,6 +4,7 @@ import * as wasmTypes from './pkg/flats_racer_web.js';
 import {openAssetSource} from './asset-channel.js';
 import {SceneStream,SCENE_LIMITS,transformedBounds,globalCollisionVertices,sceneReady} from './scene-stream.js';
 import {TerrainStream} from './terrain-stream.js';
+import {REPLAY_SCENE_LIMITS} from './scene-stream.js';
 import {loadCraft} from './craft-stream.js';
 import {PodRuntime} from './pod-driver.js';
 export const pod=new PodRuntime();
@@ -101,9 +102,10 @@ function prepareTerrain(read, decode=true) {
   read.ready=false;
   return (async()=>{
     try {
-      if(decode)read.bytes=await owner.read(assetPath(manifest.tiles[read.index]),{shouldDefer:()=>!current()});
+      const entry=manifest.tiles[read.index],isZephras=manifest.regions[entry.region]?.map==='Zephras';
+      if(decode)read.bytes=await owner.read(assetPath(entry),{shouldDefer:()=>!current()});
       const steps=(function*(){
-        if(decode){
+        if(decode&&!isZephras){
           target.begin_tile(read.index,read.bytes);yield;
           while(!target.step_tile())yield;
           read.metadata=target.prepared_tile_placements(read.bytes);yield;
@@ -147,7 +149,10 @@ function flushGeometry() {
     for(const index of geometryPending){
       tiles.push({index,version:tileVersions.get(index),placement:placements[index],vertices:world.geometry(index)});yield;
     }
-    for(const index of resident){seams.push({index,vertices:world.horizon_seams(index)});yield;}
+    for(const index of resident){
+      if(manifest.regions[manifest.tiles[index].region]?.map==='Zephras')continue;
+      seams.push({index,vertices:world.horizon_seams(index)});yield;
+    }
     return {event:'detail',tiles,removed:[...geometryRemoved],seams};
   })();
   void(async()=>{
@@ -247,7 +252,8 @@ function prepareDistant(focus,enabled,flying=false,view) {
   const r=manifest.regions[region],x=Math.floor((p[0]-r.placement[0])/TILE)+r.tile_origin[0],
     y=Math.floor((p[1]-r.placement[1])/TILE)+r.tile_origin[1],key=`${region}:${x}:${y}`;
   if(key!==terrainFocus){terrain.prioritize(region,x,y);terrainFocus=key;}
-  const limit=SCENE_LIMITS.instances-(enabled&&far.active?FAR_LIMITS.instances:0);
+  const baseInstances=replayMode?REPLAY_SCENE_LIMITS.instances:SCENE_LIMITS.instances;
+  const limit=baseInstances-(enabled&&far.active?FAR_LIMITS.instances:0);
   if(scene.limits.instances!==limit){scene.limits.instances=limit;sceneFocus=undefined;}
   if(!farFocus || region!==far.region || enabled!==far.enabled ||
     performance.now()-farUpdated>=100 &&
@@ -274,7 +280,9 @@ async function stream(p,pin,fill=false) {
     discardTerrainRead();
   }
   for(const index of resident) if(!wanted.includes(index)) {
-    world.remove_tile(index);scene.removeTile(tileKey(index));terrain.removeTile(index);terrainErrors.delete(index);
+    const isZephras=manifest.regions[manifest.tiles[index].region]?.map==='Zephras';
+    if(!isZephras)world.remove_tile(index);
+    scene.removeTile(tileKey(index));terrain.removeTile(index);terrainErrors.delete(index);
     if(terrainMaterials.delete(index) && !terrainMaterials.size)cancelMaterialTimer();
     resident.delete(index);tileVersions.delete(index);detailReady.delete(index);removed.push(index);evictions++;
   }
@@ -310,18 +318,22 @@ async function stream(p,pin,fill=false) {
     const started=performance.now();
     try {
       if('error' in read)throw read.error;
-      world.commit_tile(index);
+      const isZephras=manifest.regions[entry.region]?.map==='Zephras';
+      if(!isZephras)world.commit_tile(index);
       scene.commitTile(tileKey(index),read.scene);
       terrainRead=undefined;
       sceneFocus=undefined;
-      const vertices=postFrameVisuals?undefined:world.geometry(index);
       resident.add(index);loads++;peak=Math.max(peak,resident.size);
-      const version=++nextTileVersion;tileVersions.set(index,version);detailReady.delete(index);
-      tiles.push({index,version,placement:placements[index],vertices});
-      terrainMaterials.add(index);
+      if(!isZephras){
+        const vertices=postFrameVisuals?undefined:world.geometry(index);
+        const version=++nextTileVersion;tileVersions.set(index,version);detailReady.delete(index);
+        tiles.push({index,version,placement:placements[index],vertices});
+        terrainMaterials.add(index);
+      }
     } catch(error) {
       discardTerrainRead();
-      world.remove_tile(index);scene.removeTile(tileKey(index));
+      if(manifest.regions[entry.region]?.map!=='Zephras')world.remove_tile(index);
+      scene.removeTile(tileKey(index));
       recordTerrainFailure(index,error);
     } finally {
       if(pin && required.includes(index)){
@@ -333,14 +345,14 @@ async function stream(p,pin,fill=false) {
   if(tiles.length || removed.length) {
     if(postFrameVisuals)queueGeometry(tiles,removed);
     else {
-      const seams=Array.from(resident,index=>({index,vertices:world.horizon_seams(index)}));
+      const seams=Array.from(resident).filter(index=>manifest.regions[manifest.tiles[index].region]?.map!=='Zephras').map(index=>({index,vertices:world.horizon_seams(index)}));
       sendDetail({event:'detail',tiles,removed,seams});
     }
     report(failures.size?`${failures.size} unavailable terrain tiles; retry after correcting access/data.`:`Detailed terrain ready: ${resident.size}/${LIMIT} tiles.`);
   }
 }
-/** Pole frame regions are procedural and have no WDL, so they carry no horizon patches or exterior water. */
-const horizonRegionCount=()=>manifest.regions.filter(r=>!r.frame).length;
+/** Pole frame and Zephras regions have no WDL, so they carry no horizon patches or exterior water. */
+const horizonRegionCount=()=>manifest.regions.filter(r=>!r.frame&&r.map!=='Zephras').length;
 async function buildHorizon(wdls) {
   horizon={patches:0,vertices:0,gpuBytes:0,cpuParsedBound:0,wasmPeakBytes:0,regions:[]};
   const start=performance.now();
@@ -401,7 +413,7 @@ export async function rebindRenderer(replay=true) {
   materialGeneration++;materialBusy=false;materialFrameReady=false;
   cancelMaterialTimer();discardTerrainRead();far?.close();
   actors?.close();actorFocus=undefined;water?.clear();
-  for(const index of resident) {world.remove_tile(index);scene.removeTile(tileKey(index));terrain.removeTile(index);terrainErrors.delete(index);evictions++;}
+  for(const index of resident) {if(manifest.regions[manifest.tiles[index].region]?.map!=='Zephras')world.remove_tile(index);scene.removeTile(tileKey(index));terrain.removeTile(index);terrainErrors.delete(index);evictions++;}
   resident.clear();tileVersions.clear();detailReady.clear();terrainMaterials.clear();
   detailPending=undefined;detailBusy=false;geometryJob=undefined;geometryRevision++;geometryDirty=false;geometryPending.clear();geometryRemoved.clear();
   sentAssets=new Set();sentTextures=new Set();sentInstances=new Map();sentSceneRegion=undefined;sceneSignature='';
@@ -468,8 +480,8 @@ function updateScene(focus,publish=true,restoring) {
     const start=performance.now();
     const requestedRadius=Math.min(SCENE_LIMITS.radius,Math.max(32,radius)+16);
     const requestedVertical=Math.min(SCENE_LIMITS.radius,Math.max(32,verticalRadius)+16);
-    scene.update(region===0?1:0,sourcePosition(region,focus),sourcePosition(region,predicted),requestedRadius,requestedVertical);
-    actorFocus=sourcePosition(region,focus);actorRegion=region;
+    scene.update(region===0?1:region===1?0:region,sourcePosition(region,focus),sourcePosition(region,predicted),requestedRadius,requestedVertical);
+    actorFocus=sourcePosition(region,flightFocus?[flightFocus[0],focus[1],flightFocus[1]]:focus);actorRegion=region;
     sceneReadinessRadius=requestedRadius;
     sceneReadinessVertical=requestedVertical;
     timings.selectionMs+=performance.now()-start;
@@ -726,7 +738,7 @@ export function snapshot() {
   horizon.wasmPeakBytes=Math.max(horizon.wasmPeakBytes,wasm.memory.buffer.byteLength);
   const terrainState=terrain.snapshot();
   const clock=performance.now();
-  if(clock-areaTime>500){areaTime=clock;areaId=flightFocus&&world.area_at?world.area_at(flightFocus[0],flightFocus[1]):world.area();}
+  if(clock-areaTime>500){areaTime=clock;const fReg=flightFocus?focusRegion([flightFocus[0],0,flightFocus[1]]):0;areaId=flightFocus&&world.area_at&&manifest.regions[fReg]?.map!=='Zephras'?world.area_at(flightFocus[0],flightFocus[1]):world.area();}
   const resources=arrivalLoading?arrivalResources(scene):undefined;
   if(scene)scene.loadingKeys=resources?new Set([...resources.keys,...resources.textures,...resources.roots]):undefined;
   const arrival=arrivalLoading?{tiles:lastNearby.slice(0,Math.min(LIMIT,ARRIVAL.tiles)),
@@ -772,7 +784,7 @@ export async function openWorld(message) {
     const previousSource=source;source=undefined;
     previousSource?.close();
     source=await openAssetSource(message.folder,undefined,data=>postMessage(data,data.rgba?[data.rgba.buffer]:[]),
-      {loadingArt:true,map:message.loadingMap,graft:message.dataFolder,poleFrame:message.poleFrame,poles:polesFor(message)});
+      {loadingArt:true,map:message.loadingMap,graft:message.dataFolder,poleFrame:message.poleFrame,poles:polesFor(message),wowf:!!message.wowf});
     report('World and archive workers ready');
     const moon=typeof message.folder==='string'&&!!BODIES[message.folder]?.rail;
     moonBody=moon;if(moon){LIMIT=bodyTileCap(memoryBudget,true);nearRadiusNow=nearRadius(LIMIT);}
@@ -785,8 +797,16 @@ export async function openWorld(message) {
     }
     let json=moon?pkg.moon_manifest(wdts[0],wdls[0]):world_manifest(wdts[0],wdls[0],wdts[1],wdls[1]);
     poleBody=polesFor(message);if(poleBody)json=pkg.with_poles(json,JSON.stringify(poleFrameSpec(poleBody)));
-    manifest=JSON.parse(json); manifest.landmarks=!moon;// skyline landmarks (landmarks.js) belong to Azeroth's maps only
+    manifest=JSON.parse(json);
+    manifest.landmarks=!moon;// skyline landmarks (landmarks.js) belong to Azeroth's maps only
     world=new Voyage(json);
+    if(!moon&&message.wowf){
+      const region=manifest.regions.length;
+      manifest.regions.push({id:'zephras',map:'Zephras',tile_origin:[25,22],tile_count:[9,8],placement:[-42183-(32-25)*TILE,8652-(32-22)*TILE]});
+      for(let y=22;y<=29;y++)for(let x=25;x<=33;x++){
+        manifest.tiles.push({region,x,y,file:`Zephras_${x}_${y}.adt`,bytes:0,sha256:'0'.repeat(64)});
+      }
+    }
     if(manifest.world_bounds){const [x,z]=maelstromCentre(manifest);world.set_whirlpool(x,z,WHIRLPOOL_DIP.radius,WHIRLPOOL_DIP.depth);waveMaelstrom=[x,z];}else waveMaelstrom=undefined;
     waveSea=!moon;applyWaves();
     placements=manifest.tiles.map(t=>{
@@ -830,7 +850,7 @@ export async function runFrame(message) {
     if(pod.journey&&pod.journey.parent!==(moonBody?'elune':'azeroth'))return;
     pod.queueControl(arrivalLoading||message.focus||message.podEnabled===false?undefined:message.podControl);
     const started=performance.now();
-    const p=pod.telemetry(world),focus=message.focus || Array.from(p.slice(0,3));flightFocus=message.focus?[message.focus[0],message.focus[2]]:undefined;
+    const p=pod.telemetry(world),focus=message.focus || Array.from(p.slice(0,3));flightFocus=message.areaFocus?message.areaFocus:message.focus?[message.focus[0],message.focus[2]]:undefined;
     if(!Array.isArray(focus)||focus.length!==3||!focus.every(v=>Number.isFinite(v)&&Math.abs(v)<1e12))throw new Error('Invalid world focus');
     prepareDistant(focus,!arrivalLoading&&message.distant!==false,!!message.focus,message.view);
     const frameLoads=loads;
@@ -872,6 +892,82 @@ export async function restoreWorld(message) {
   await restorePose(message.pose);
   pod.reset();
   if(message.repair)world.repair();
+}
+let replayMode=false;
+export function setReplayMode(enabled) {
+  replayMode=!!enabled;
+  if (!enabled) return;
+  LIMIT = Math.max(LIMIT, 32);
+  nearRadiusNow = Math.max(nearRadiusNow, 1700);
+  if (scene) {
+    Object.assign(scene.limits, REPLAY_SCENE_LIMITS);
+  }
+  if (terrain) {
+    terrain.farBatch = 8;
+    if (terrain.cache) terrain.cache.setLimit(256 * 349524);
+  }
+  if (far) {
+    far.setBudget?.(512 * 1024 * 1024);
+  }
+}
+
+let precacheGeneration = 0;
+export async function precacheTerrain(tiles) {
+  if (!terrain || !Array.isArray(tiles) || !tiles.length) return;
+  const gen = ++precacheGeneration;
+  const owner = terrain;
+  const ownerSource = source;
+  const orderMap = new Map();
+  tiles.forEach((t, idx) => orderMap.set(`${t.region}:${t.x}:${t.y}`, idx));
+
+  // Prioritize far terrain patches in forward playback order from current playhead.
+  const front = [], rest = [];
+  for (const patch of owner.far) {
+    const k = `${patch.region}:${patch.x}:${patch.y}`;
+    if (orderMap.has(k)) front.push({patch, idx: orderMap.get(k)});
+    else rest.push(patch);
+  }
+  front.sort((a, b) => a.idx - b.idx);
+  owner.far = [...front.map(f => f.patch), ...rest];
+
+  // Also collect near-field ADT entries matching the forward-ordered trail tiles.
+  const nearEntries = [];
+  if (manifest?.tiles && ownerSource?.read) {
+    const byCoord = new Map();
+    for (let i = 0; i < manifest.tiles.length; i++) {
+      const mt = manifest.tiles[i];
+      if (mt?.file) byCoord.set(`${mt.region}:${mt.x}:${mt.y}`, mt.file);
+    }
+    for (const t of tiles) {
+      const file = byCoord.get(`${t.region}:${t.x}:${t.y}`);
+      if (file) nearEntries.push(file);
+    }
+  }
+
+  const total = front.length + [...owner.farDone].filter(id => orderMap.has(id)).length + nearEntries.length;
+  let completed = total - front.length - nearEntries.length;
+  let nearCursor = 0;
+  postMessage({event: 'precache-progress', completed, total, done: front.length === 0 && nearEntries.length === 0});
+
+  while ((front.length > 0 || nearCursor < nearEntries.length) && terrain === owner && precacheGeneration === gen) {
+    if (!owner.busy) await owner.pump();
+    // Pre-warm near-field ADT bytes into the source cache in small batches.
+    if (nearCursor < nearEntries.length && ownerSource?.read) {
+      const file = nearEntries[nearCursor++];
+      try { await ownerSource.read(file, {background: true}); } catch { /* optional */ }
+    }
+    const remainingFar = owner.far.filter(p => orderMap.has(`${p.region}:${p.x}:${p.y}`)).length;
+    const nowDone = total - remainingFar - (nearEntries.length - nearCursor);
+    if (nowDone !== completed) {
+      completed = nowDone;
+      postMessage({event: 'precache-progress', completed, total, done: remainingFar === 0 && nearCursor >= nearEntries.length});
+    }
+    if (remainingFar === 0 && nearCursor >= nearEntries.length) break;
+    await new Promise(r => setTimeout(r, 8));
+  }
+  if (terrain === owner && precacheGeneration === gen) {
+    postMessage({event: 'precache-progress', completed: total, total, done: true});
+  }
 }
 export async function resetWorld() {
   await stream([manifest.spawn[0],manifest.spawn[2]],false,true);

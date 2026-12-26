@@ -1,0 +1,118 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {parseTimelapse, sampleTimelapse, wowToRender, DEFAULT_OFFSETS, formatPlayed, formatMoney, computeTrailTiles, firstMovementTime} from './timelapse-data.js';
+import {equipmentAt, geosetsForEquipment, bakeCharacterSkin} from './char-bake.js';
+
+const sampleJson = {
+  meta: {character: 'Sarene-Apollo', startTime: 1000, endTime: 1200},
+  levels: [
+    {lvl: 2, t: 1010, played: 120, money: 50},
+    {lvl: 3, t: 1120, played: 360, money: 10525},
+  ],
+  milestones: [
+    {t: 1010, type: 'LevelUp', inst: 0, wowX: -8985, wowY: 497, label: 'Level 2', lvl: 2},
+    {t: 1105, type: 'BossKill', inst: 1, wowX: 1330, wowY: -4420, label: 'Hogger'},
+  ],
+  segments: [
+    {t0: 1000, t1: 1020, inst: 2991, lvl: 1, track: 3, cont: false, pts: [[0, 4000, 1800], [10, 4010, 1810]]},
+    {t0: 1050, t1: 1070, inst: 0, lvl: 2, track: 3, cont: false, pts: [[0, -8985, 497], [10, -8900, 497], [20, -8800, 497]]},
+    {t0: 1100, t1: 1130, inst: 1, lvl: 2, track: 0, cont: false, pts: [[0, 1330, -4420], [30, 1630, -4420]]},
+  ],
+};
+
+test('wowToRender maps Eastern Kingdoms, Kalimdor, and Zephras Isle and rejects Deeprun Tram', () => {
+  const ek = wowToRender(0, -8985, 497, DEFAULT_OFFSETS);
+  assert.deepEqual(ek, [DEFAULT_OFFSETS[0][0] - 497, DEFAULT_OFFSETS[0][1] + 8985]);
+  const zephras = wowToRender(2991, 2152, 1190, DEFAULT_OFFSETS);
+  assert.deepEqual(zephras, [-43373, 6500]);
+  assert.equal(wowToRender(369, 0, 0, DEFAULT_OFFSETS), null);
+});
+
+test('parseTimelapse compresses idle gaps and tracks cumulative distance including Zephras Isle', () => {
+  const tl = parseTimelapse(sampleJson);
+  assert.equal(tl.pointCount, 7);
+  assert.equal(tl.segments.length, 3);
+  // Segment 0: 20s + 0.5s switch + Segment 1: 20s + 0.5s switch + Segment 2: 30s = 71s
+  assert.ok(Math.abs(tl.totalActive - 71) < 1e-4, `expected ~71, got ${tl.totalActive}`);
+  // Distance: Zephras moved hypot(10,10)=14.14 yd, EK moved 185 yd, Kalimdor moved 300 yd = 499.14 yd
+  assert.ok(Math.abs(tl.totalDistance - (485 + Math.hypot(10, 10))) < 1e-1, `expected ~499.14, got ${tl.totalDistance}`);
+});
+
+test('sampleTimelapse interpolates position, level, and milestone activeTime', () => {
+  const tl = parseTimelapse(sampleJson);
+  const start = sampleTimelapse(tl, 0);
+  assert.equal(start.inst, 2991);
+  assert.equal(start.onContinent, true);
+
+  const midEk = sampleTimelapse(tl, 30.5); // 20 + 0.5 + 10
+  assert.equal(midEk.inst, 0);
+  assert.equal(midEk.onContinent, true);
+  assert.equal(midEk.level, 2);
+  assert.ok(Math.abs(midEk.distanceYd - (85 + Math.hypot(10, 10))) < 1);
+
+  const end = sampleTimelapse(tl, tl.totalActive);
+  assert.equal(end.inst, 1);
+  assert.equal(end.level, 3);
+  assert.equal(end.money, 10525);
+});
+
+test('formatPlayed and formatMoney format cleanly', () => {
+  assert.equal(formatPlayed(842673), '9d 18h 4m');
+  assert.equal(formatMoney(2543906), '254g 39s');
+  assert.equal(formatMoney(45), '45c');
+});
+
+test('wowToRender matches worldmap.js Stormwind gate coordinates', () => {
+  const sw = wowToRender(0, -8985, 497, DEFAULT_OFFSETS);
+  assert.ok(Math.abs(sw[0] - (17792 - 497)) < 1e-6);
+  assert.ok(Math.abs(sw[1] - (1066.6666666666642 + 8985)) < 1e-6);
+});
+
+test('computeTrailTiles collects unique ADT tiles and orders forward from playhead', () => {
+  const tl = parseTimelapse(sampleJson);
+  const res = computeTrailTiles(tl, null, 1, 0);
+  assert.ok(res.azeroth >= 9, `expected >= 9 EK tiles with ring=1, got ${res.azeroth}`);
+  assert.ok(res.kalimdor >= 9, `expected >= 9 Kalimdor tiles with ring=1, got ${res.kalimdor}`);
+  assert.equal(res.total, res.azeroth + res.kalimdor);
+  assert.equal(res.tiles[0].inst, 0);
+
+  // Starting from Kalimdor timestamp puts Kalimdor tiles first.
+  const fromKal = computeTrailTiles(tl, null, 0, 41);
+  assert.equal(fromKal.tiles[0].inst, 1);
+});
+
+test('firstMovementTime skips initial stationary pause', () => {
+  const pausedJson = {
+    ...sampleJson,
+    segments: [
+      {t0: 1000, t1: 1450, inst: 2991, lvl: 1, track: 3, cont: false, pts: [[0, 4000, 1800], [436, 4000, 1800], [437, 4010, 1800]]},
+    ],
+  };
+  const tl = parseTimelapse(pausedJson);
+  assert.equal(firstMovementTime(tl), 436);
+});
+
+test('equipmentAt, geosetsForEquipment, and bakeCharacterSkin track gear changes', () => {
+  const gearChanges = [
+    {activeTime: 10, slot: 5, itemId: 16688},
+    {activeTime: 20, slot: 8, itemId: 16682},
+    {activeTime: 30, slot: 5, itemId: 999},
+  ];
+  const manifest = {
+    items: {
+      16688: {slot: 5, isRobe: true, color: [0.22, 0.40, 0.72]},
+      16682: {slot: 8, isRobe: false, color: [0.22, 0.40, 0.72]},
+      999: {slot: 5, isRobe: false, color: [0.68, 0.18, 0.16]},
+    },
+  };
+  const eq15 = equipmentAt(gearChanges, 15);
+  assert.deepEqual(eq15, {5: 16688});
+  assert.ok(geosetsForEquipment(eq15, manifest).includes(1302));
+
+  const eq35 = equipmentAt(gearChanges, 35);
+  assert.deepEqual(eq35, {5: 999, 8: 16682});
+  assert.ok(!geosetsForEquipment(eq35, manifest).includes(1302));
+
+  const rgba = bakeCharacterSkin(eq35, manifest, 512, 512);
+  assert.equal(rgba.length, 512 * 512 * 4);
+});

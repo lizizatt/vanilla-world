@@ -20,7 +20,8 @@ export function renderMatrix(source,region,origin) {
   m[14]=-source[12]+region.placement[1]+(32-region.tile_origin[1])*1600/3-origin[1];
   return m;
 }
-export function sceneSelection(instances,assets,visible=()=>true) {
+export function sceneSelection(instances,assets,visible=()=>true,limits) {
+  const maxInstances=limits?.maxInstances??1024,maxTriangles=limits?.maxTriangles??2000000,maxDraws=limits?.maxDraws??4096;
   const selected=[];
   let triangles=0,draws=0,culled=0;
   for(const instance of instances) {
@@ -28,7 +29,7 @@ export function sceneSelection(instances,assets,visible=()=>true) {
     if(!asset)continue;
     if(!visible(instance,asset)){culled++;continue;}
     const cost=asset.batches.reduce((n,b)=>n+b.indexCount/3,0);
-    if(selected.length>=1024 || triangles+cost>2000000 || draws+asset.batches.length>4096)continue;
+    if(selected.length>=maxInstances || triangles+cost>maxTriangles || draws+asset.batches.length>maxDraws)continue;
     selected.push(instance);triangles+=cost;draws+=asset.batches.length;
   }
   return {selected,triangles,culled,omitted:instances.length-selected.length-culled};
@@ -46,8 +47,8 @@ export function readySceneInstances(near,far,assets,textures) {
 }
 export class AdmissionFade {
   constructor(){this.entries=new Map();this.active=new Set();}
-  update(ids,time) {
-    if(ids.length>1024+256)throw Error('Admission fade exceeds the scene instance budget');
+  update(ids,time,maxIds=1024+256) {
+    if(ids.length>maxIds)throw Error('Admission fade exceeds the scene instance budget');
     const active=new Set(ids);
     for(const id of this.active)if(!active.has(id))this.entries.get(id).removed=time;
     for(const id of active)if(!this.active.has(id)){

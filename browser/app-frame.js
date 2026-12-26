@@ -33,14 +33,14 @@ function frame(now) {
     return;
   }
   try {
-    const focused=document.hasFocus(),editing=app.raceMenu.open||app.editor.isOpen;
+    const focused=document.hasFocus(),editing=app.raceMenu.open||!!app.editor?.isOpen;
     const accepts=document.activeElement===canvas && focused && !editing;
     const backPads=app.testPads || Array.from(navigator.getGamepads?.() || []),backNow=backPads.some(p=>p?.connected&&(p.buttons[1]?.pressed||p.buttons[8]?.pressed));
     if(backNow&&!app.backHeld){if(app.mapPanel?.open)app.mapPanel.dialog.close();else if(app.raceMenu.open)app.raceMenu.close();}
     app.backHeld=backNow;
     const controls={...input.sample(keys,app.testPads || Array.from(navigator.getGamepads?.() || []),accepts,settings.controls,!focused||!editing,
       !app.flight&&app.choice.vehicle==='podracer')};
-    if(app.launchFrame())return;
+    if(app.launchFrame?.())return;
     if(controls.reset)$('reset').click();
     if(controls.flight&&!app.race)$(app.flight?'drive':'fly').click();
     if(controls.help&&!editing)app.openRaceMenu();
@@ -56,7 +56,8 @@ function frame(now) {
     if(orbital?.active)controls.look=[0,0];
     if(right&&!orbital){controls.steer=Math.max(-1,Math.min(1,(app.renderer.chase?.[0]||0)*4));if(app.mouseButtons&1)controls.throttle=1;}
     const locked=app.wreckLocked();if(locked){Object.assign(controls,{throttle:0,steer:0,pitch:0,flags:0});client.pendingHop=0;}else if(app.wasLocked&&!app.flight)void app.respawn();app.wasLocked=locked;
-    if(app.flight) {
+    if(app.timelapse?.active)app.timelapse.step(dt);
+    if(app.flight&&!(app.timelapse?.active&&app.timelapse.cameraMode!=='free'&&!app.timelapse.unlockCamera)) {
       let swap;const before=app.flight,[yaw,pitch]=app.flight.length>=9?toEuler(app.flight.slice(5,9),app.flight[3]):[0,0];
       // The attitude quaternion is authoritative while this frame loop owns the pose (no Euler round trip, so no gimbal reset near +-90 degrees pitch).
       // A pose set from outside (fresh, loaded, or moved by a test hook) is rebuilt from its quaternion if consistent, else from its yaw/pitch.
@@ -77,10 +78,12 @@ function frame(now) {
     }
     if(!app.flight)app.space=undefined;
     if(app.race){app.flight=undefined;if(!app.raceMenu.open)app.raceFrame(controls,now/1000);}
-    if(app.editor.isOpen)app.flight=app.editor.pose();
-    app.syncGates();
+    if(app.editor?.isOpen)app.flight=app.editor.pose();
+    app.syncGates?.();
     app.renderer.warpCap=app.flight&&app.space&&app.renderer.sharedSpace?warpClamp(nearestAltitude(app.space,app.renderer.timeOfDay??0)):undefined;
-    if(!app.frozenPresentation&&!locked&&!app.swapHold)client.frame(dt,controls.throttle,controls.steer,controls.flags,app.flight?.slice(0,3),settings.distant,app.renderer.view,controls.pitch,(app.renderer.timeOfDay??720)+simEpoch.days*DAY_PERIOD,app.choice.vehicle==='podracer',orbital);
+    const tlSample=app.timelapse?.active&&app.timelapse.lastSample?.onContinent?app.timelapse.lastSample:undefined;
+    const areaFocus=tlSample?[tlSample.x,tlSample.z]:undefined;
+    if(!app.frozenPresentation&&!locked&&!app.swapHold)client.frame(dt,controls.throttle,controls.steer,controls.flags,app.flight?.slice(0,3),settings.distant,app.renderer.view,controls.pitch,(app.renderer.timeOfDay??720)+simEpoch.days*DAY_PERIOD,app.choice.vehicle==='podracer',orbital,areaFocus);
     cameraCollision.frame(client.state,app.renderer.sceneRegion ?? client.state.telemetry[10]);
     app.renderer.waveSim=client.state.waves;
     if(app.renderer.waveRequest&&!app.waveBusy){app.waveBusy=true;fetchWaveMask(client,app.renderer.waveRequest).then(m=>app.renderer.setWaveMask(m),()=>{}).finally(()=>{app.waveBusy=false;});}
@@ -89,7 +92,7 @@ function frame(now) {
     setActiveFrame(app.flight?(app.flightFrame??'E'):['E','N','S'][client.state.frame?.[0]??0]);const stats=app.swapHold&&app.lastStats?app.lastStats:app.renderer.draw(app.frozenPresentation || app.flight?client.state.telemetry:client.presentation(),app.flight,dt,app.frozenPresentation?0:now/1000,
       {...settings,podAim:app.podAim?.q,podTime:journey?.time,cameraLook:controls.look,cameraOrbit,cameraSteer:right&&!orbital,cameraRecentre:keyDrive&&!app.dragging&&!orbital?.active},keys.has('KeyV')&&!keys.has('AltLeft')&&!keys.has('AltRight'));
     app.lastStats=stats;
-    app.editor.frame();
+    app.editor?.frame();
     updateTimeHud(app);
     if(app.memoryBytes&&now-(app.gpuSent||0)>=1000){app.gpuSent=now;evidence.gpuBytes=gpuBytesOf(stats);evidence.npcs=stats.npcInstances;app.budgetEngines(evidence.gpuBytes);}
     const cameraWarning=stats.cameraBlocked==='pending'?'Cockpit view waiting for nearby camera geometry.'
@@ -97,11 +100,13 @@ function frame(now) {
     $('camera-blocked').hidden=!cameraWarning;
     if($('camera-blocked').textContent!==cameraWarning)$('camera-blocked').textContent=cameraWarning;
     const audible=document.hasFocus()&&!app.flight&&!app.frozenPresentation;
-    if(gibTrigger(gibMem,client.state.telemetry,gib.on,gib.speed,now,!!app.flight||!!app.frozenPresentation||app.editor.isOpen||app.wreckBusy)){app.flashMem.at=now/1000;app.flashMem.strength=1;void app.testCrash(true,gibMem.speed);}
-    else if(gib.durable?healthTrigger(gibMem,client.state.telemetry,true,now,!!app.flight||!!app.frozenPresentation||app.editor.isOpen||app.wreckBusy):app.dial&&overheatTrigger(gibMem,client.state.telemetry,(controls.flags&2)!==0,gib.overheat,now,!!app.flight||!!app.frozenPresentation||app.editor.isOpen||app.wreckBusy)){app.flashMem.at=now/1000;app.flashMem.strength=1;void app.testCrash(true,client.state.telemetry[5]);}
+    if(gibTrigger(gibMem,client.state.telemetry,gib.on,gib.speed,now,!!app.flight||!!app.frozenPresentation||!!app.editor?.isOpen||app.wreckBusy)){app.flashMem.at=now/1000;app.flashMem.strength=1;void app.testCrash(true,gibMem.speed);}
+    else if(gib.durable?healthTrigger(gibMem,client.state.telemetry,true,now,!!app.flight||!!app.frozenPresentation||!!app.editor?.isOpen||app.wreckBusy):app.dial&&overheatTrigger(gibMem,client.state.telemetry,(controls.flags&2)!==0,gib.overheat,now,!!app.flight||!!app.frozenPresentation||!!app.editor?.isOpen||app.wreckBusy)){app.flashMem.at=now/1000;app.flashMem.strength=1;void app.testCrash(true,client.state.telemetry[5]);}
     const flash=app.dial&&app.hudOn&&!app.flight?hitFlash(app.flashMem,client.state.telemetry[8],client.state.telemetry[5],now/1000):0;$('boost-fx').hidden=!(app.dial&&app.hudOn&&!app.flight&&(boostFx(app.boostMem,(controls.flags&2)!==0,dt)>0));if(!$('boost-fx').hidden)$('boost-fx').style.opacity=(app.boostMem.v*.8).toFixed(2);$('hit-flash').hidden=flash<=0;if(flash>0)$('hit-flash').style.opacity=flash.toFixed(2);
-    audio.update(client.state,controls,dt,audible);audio.setWind(app.flightSpeed,app.flight?.[1],!!app.flight&&document.hasFocus()&&!app.frozenPresentation);{const rw=app.renderer;if(rw.weather?.on)music.loadCue('thunder');for(const t of rw.thunderEvents?.splice(0)||[])if(document.hasFocus()&&!music.playCue('thunder',Math.min(1,t.gain*1.2)))audio.thunder(t.gain*.5);}audio.setWeather(app.renderer.weather?.state.level??0,app.renderer.weather?.state.snowMix??0,app.renderer.weatherFade??1,!!app.renderer.weather?.on&&app.renderer.weatherTier!=='off'&&document.hasFocus()&&!app.frozenPresentation);audio.setNature(document.hasFocus()&&!app.frozenPresentation?domeLevel(activeBody().id,app.flight||client.state):0);app.ownHud(client.state.telemetry[6],client.state.telemetry[15],client.state.telemetry[16]);if(app.dial){const on=app.hudOn&&!app.flight;$('swe1r-hud').hidden=!on;if(on)app.dial(Math.min(1,client.state.telemetry[5]/app.tuningValues[1]),client.state.telemetry[6],$('speed').textContent,now/1000);$('swe1r-heat').hidden=!(on&&app.heatGauge);if(on&&app.heatGauge)app.heatGauge(client.state.telemetry[6],now/1000,client.state.telemetry[15],client.state.telemetry[16]);}app.flightHud.setFlying(!!app.flight);if(!app.flightHud.root.hidden&&flightHudVisible(!!app.flight)&&app.renderer.view)app.flightHud.update(activeFramedBody(),app.renderer.view,app.renderer.timeOfDay??0,now/1000);audio.setHeat(app.dial?client.state.telemetry[6]:0,(controls.flags&2)!==0);if(!app.race)music.setBattle(false);app.musicArea=flightMusicArea(client.state.area,app.flight?.[1],app.musicArea);music.update(app.flight?app.musicArea:client.state.area,document.hasFocus()&&!app.frozenPresentation);evidence.music=music.snapshot();
-    app.frames++;Object.assign(evidence,{frames:app.frames,state:client.state,mode:app.flight?'fly':'drive',camera:app.flight?.slice(),render:stats,adapter:app.renderer.adapter});
+    audio.update(client.state,controls,dt,audible);audio.setWind(app.flightSpeed,app.flight?.[1],!!app.flight&&document.hasFocus()&&!app.frozenPresentation);{const rw=app.renderer;if(rw.weather?.on)music.loadCue('thunder');for(const t of rw.thunderEvents?.splice(0)||[])if(document.hasFocus()&&!music.playCue('thunder',Math.min(1,t.gain*1.2)))audio.thunder(t.gain*.5);}audio.setWeather(app.renderer.weather?.state.level??0,app.renderer.weather?.state.snowMix??0,app.renderer.weatherFade??1,!!app.renderer.weather?.on&&app.renderer.weatherTier!=='off'&&document.hasFocus()&&!app.frozenPresentation);audio.setNature(document.hasFocus()&&!app.frozenPresentation?domeLevel(activeBody().id,app.flight||client.state):0);app.ownHud(client.state.telemetry[6],client.state.telemetry[15],client.state.telemetry[16]);if(app.dial){const on=app.hudOn&&!app.flight;$('swe1r-hud').hidden=!on;if(on)app.dial(Math.min(1,client.state.telemetry[5]/app.tuningValues[1]),client.state.telemetry[6],$('speed').textContent,now/1000);$('swe1r-heat').hidden=!(on&&app.heatGauge);if(on&&app.heatGauge)app.heatGauge(client.state.telemetry[6],now/1000,client.state.telemetry[15],client.state.telemetry[16]);}app.flightHud.setFlying(!!app.flight);if(!app.flightHud.root.hidden&&flightHudVisible(!!app.flight)&&app.renderer.view)app.flightHud.update(activeFramedBody(),app.renderer.view,app.renderer.timeOfDay??0,now/1000);audio.setHeat(app.dial?client.state.telemetry[6]:0,(controls.flags&2)!==0);if(!app.race)music.setBattle(false);    music.areaCooldownMs=app.timelapse?.active?10000:1000;
+    app.musicArea=app.timelapse?.active?client.state.area:flightMusicArea(client.state.area,app.flight?.[1],app.musicArea);
+    music.update(app.timelapse?.active?client.state.area:(app.flight?app.musicArea:client.state.area),document.hasFocus()&&!app.frozenPresentation);evidence.music=music.snapshot();
+    app.frames++;Object.assign(evidence,{frames:app.frames,state:client.state,mode:app.flight?'fly':'drive',camera:app.flight?.slice(),render:stats,adapter:app.renderer.adapter,visibleLod:app.renderer.lodStatus(client.state)});
     evidence.input={...controls,device:input.device};evidence.view=app.renderer.camera?.slice();
     evidence.cockpit={requested:settings.cockpit,active:app.renderer.cameraMode==='cockpit',available:stats.cockpitAvailable};
     evidence.cameraCollision={ready:cameraCollision.ready,terrainTiles:cameraCollision.tiles.size,triangles:(cameraCollision.tree?.vertices.length||0)/9};

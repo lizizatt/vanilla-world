@@ -50,13 +50,16 @@ function fail(error) {
 }
 function dockFolderButtons(inMenu) {
   const host=$(inMenu?'data-folder':'folder-extras');
-  for(const id of ['different','fallback','forget','swe1r-row'])if($(id).parentNode!==host)host.append($(id));
+  if(!host)return;
+  for(const id of ['different','fallback','forget','swe1r-row']){const el=$(id);if(el&&el.parentNode!==host)host.append(el);}
 }
 function enabled(value) {
-  document.querySelector('.meters').hidden=!value;$('flight-hud').hidden=!value;$('menu-hint').hidden=!value;dockFolderButtons(value);
-  for(const id of ['save','load','reset','unstuck','retry','overview','fly','drive'])$(id).disabled=!value;
-  $('tuning-panel').inert=!value || !Array.isArray(client.info?.tuning);
-  $('cockpit').disabled=!value;
+  const meters=document.querySelector('.meters');if(meters)meters.hidden=!value;
+  for(const id of ['flight-hud','menu-hint']){const el=$(id);if(el)el.hidden=!value;}
+  dockFolderButtons(value);
+  for(const id of ['save','load','reset','unstuck','retry','overview','fly','drive']){const el=$(id);if(el)el.disabled=!value;}
+  const tp=$('tuning-panel');if(tp)tp.inert=!value || !Array.isArray(client.info?.tuning);
+  const cp=$('cockpit');if(cp)cp.disabled=!value;
 }
 async function loadingFrame() {
   const worker=client.worker,generation=client.roleGeneration;
@@ -93,7 +96,7 @@ async function arrival(action,label='Loading destination') {
   if(app.arriving)throw new Error('Wait for the current destination to finish loading.');
   app.arriving=true;client.discardFrame();document.exitPointerLock?.();
   evidence.loading={active:true,ready:false,completed:0,total:4,body:client.bodyId};
-  $('loading-warning').textContent='';if(!loading.open)loading.showModal();
+  $('loading-warning').textContent='';if(!loading.open&&!(app.timelapse?.active&&app.timelapse?.data))loading.showModal();
   loadingProgress({text:label,completed:0,total:4});
   try {
     await loadingFrame();
@@ -128,7 +131,8 @@ async function open(selection,remember=false) {
     const loadingMap=app.renderer.manifest?.regions[app.renderer.sceneRegion]?.map;
     app.renderer.reset();app.renderer.clipCamera=undefined;app.renderer.cameraFloor=undefined;cameraCollision.reset();app.flight=undefined;app.pauseAudio();music.stop();Object.assign(settings,defaults);app.syncSettings();
     app.applyMemoryBudget();
-    const result=await client.open(selection,loadingMap,{loading:true,...(selection==='elune'&&new URLSearchParams(location.search).get('poleFrame')?{poleFrame:new URLSearchParams(location.search).get('poleFrame')}:{} )});client.bodyId=activeBody().id;
+    const wowf=new URLSearchParams(location.search).get('wowf')==='1'||document.documentElement.dataset.app==='replay';
+    const result=await client.open(selection,loadingMap,{loading:true,wowf,...(selection==='elune'&&new URLSearchParams(location.search).get('poleFrame')?{poleFrame:new URLSearchParams(location.search).get('poleFrame')}:{} )});client.bodyId=activeBody().id;
     app.renderer.configure(result.info.manifest);client.sky();client.hudArt();client.animate(settings.animateNpcs);client.waves(settings.waves);mapPanel.configure(result.info.manifest,result.info.id);
     void loadTracks().then(async found=>{if(new URLSearchParams(location.search).get('poleFrame'))found=[];// pole frames carry no tracks or gates in v1 (design/poles.md)
       app.shipped=found;app.tracks=await app.withOverrides(found);app.gateKey=undefined;});
@@ -157,6 +161,7 @@ app.gateKit=undefined;void loadGateKit((a,p)=>client.request(a,p),()=>getSwe1r()
     if(!evidence.loading.timedOut)app.report(restored?'Loaded.':'',restored);
     canvas.focus();app.applySkin();
     await app.applyUrlPose();
+    if(app.timelapse?.active&&!app.timelapse.data)app.timelapse.enterOrbitalOverview();
     evidence.ready=true;
   } catch(error) {
     fail(error);app.report('');

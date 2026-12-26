@@ -13,7 +13,7 @@ export const RUNTIME_ASSETS = ['pkg/flats_racer_web.js', 'pkg/flats_racer_web_bg
 // world-map-art.jpg is a git-ignored, user-supplied painted map: never required, never published (map-panel draws a generated parchment map from the streamed far terrain when it is absent).
 
 // Fetched optionally at runtime and published separately (see build-dist.mjs and server.mjs), never part of the shell.
-export const OPTIONAL_RUNTIME = new Set(['npc-pack.json', 'local/npc-spawns.json', 'world-map-art.jpg']);
+export const OPTIONAL_RUNTIME = new Set(['npc-pack.json', 'local/npc-spawns.json', 'world-map-art.jpg', 'zephras-heightmap.json', 'zephras-minimap.png', 'wowf/gear-manifest.json']);
 export const FORBIDDEN = /test|smoke|server|runtime|local\/|\.py$|\.md$/;
 const LOCAL_REF = /['"](\.{1,2}\/[\w./-]+\.(?:js|mjs|json|css|svg|wasm))['"]/g;
 const HTML_REF = /(?:src|href)="(\.\/[^"#?]+)"/g;
@@ -26,8 +26,8 @@ async function read(file, optional) {
 
 /** Walks the graph. Missing files fail closed unless `allowMissing` (dev server before a wasm build). */
 export async function shellManifest({ allowMissing = false } = {}) {
-  const found = new Set(['index.html']);
-  const queue = ['index.html'];
+  const found = new Set(['index.html', 'replay.html']);
+  const queue = ['index.html', 'replay.html'];
   const add = file => { if (!found.has(file)) { found.add(file); queue.push(file); } };
   for (const file of RUNTIME_ASSETS) found.add(file);
   while (queue.length) {

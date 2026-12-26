@@ -91,14 +91,21 @@ function gateIcons(manifest) {
 export const CLOUD_TOP_DROP=CLOUD_ALTITUDE+CLOUD_THICKNESS/2+CLOUD_TOWER.up+100;
 
 /** Icons: the usual raceway spawn and the maelstrom centre, as render-space poses to teleport to. */
-export function mapIcons(manifest,maelstrom) {
+export function mapIcons(manifest,maelstrom,{wowf=false}={}) {
   const airport=airportPos(manifest);
-  return [
+  const base=[
     {id:'raceway',label:'Steamwheedle raceway (spawn)',position:[manifest.spawn[0],manifest.spawn[2]],reset:true},
     {id:'maelstrom',label:'The Maelstrom (cloud top)',position:maelstrom,pose:[maelstrom[0],CLOUD_TOP_DROP,maelstrom[1],0]},
     {id:'airport',label:'Ironforge airport',position:airport,pose:[airport[0],530,airport[1],-3.114]},
     ...gateIcons(manifest),
   ];
+  if(!wowf)return base;
+  const ek=manifest.regions?.find(r=>r.map==='Azeroth');
+  if(!ek)return base;
+  const [kx,kz]=regionOffset(ek);
+  // The Riverglades (AreaID 16591, WoW coords ~[-8083, -4317]) on Eastern Kingdoms.
+  const rg=[4317+kx,8083+kz];
+  return [...base,{id:'riverglades',label:'The Riverglades (WoW Forever)',position:rg,pose:[rg[0],120,rg[1],0]}];
 }
 
 /** The bundled world map painting (800x533, user-made art in browser/world-map-art.jpg): Kalimdor left, Eastern Kingdoms right, the Maelstrom between them, Elune painted as the moon. */

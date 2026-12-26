@@ -1,4 +1,5 @@
 import './wind-tuning-panel.js';
+import {firstMovementTime} from './timelapse-data.js';
 import {loadPodModel} from './swe1r/skin.js';
 import {getSwe1r} from './swe1r/ui.js';
 import {maelstromCentre} from './clouds.js';
@@ -32,5 +33,48 @@ return {launch:app.launch,renderer:()=>app.renderer,restore:pose=>app.arrival(()
       freezePresentation:value=>{app.frozenPresentation=value;if(value)client.discardFrame();},
       audioRms:()=>{if(!audio.analyser)return 0;const samples=new Float32Array(audio.analyser.fftSize);audio.analyser.getFloatTimeDomainData(samples);
         return Math.sqrt(samples.reduce((n,s)=>n+s*s,0)/samples.length);},
+      timelapse:app.timelapse&&{
+        load:(json,name)=>app.timelapse.load(json,name),
+        play:()=>app.timelapse.play(),
+        pause:()=>app.timelapse.pause(),
+        seek:t=>app.timelapse.seek(t),
+        step:dt=>app.timelapse.step(dt),
+        setSpeed:s=>app.timelapse.setSpeed(s),
+        setZoom:z=>app.timelapse.setZoom(z),
+        setPitch:rad=>app.timelapse.setPitch(rad),
+        setCameraMode:m=>app.timelapse.setCameraMode(m),
+        setLockCamera:v=>app.timelapse.setLockCamera(v),
+        setUnlockCamera:v=>app.timelapse.setUnlockCamera(v),
+        setSyncTime:v=>app.timelapse.setSyncTime(v),
+        syncSimTime:dt=>app.timelapse.syncSimTime(dt),
+        setDeterministicFx:v=>app.timelapse.setDeterministicFx(v),
+        setLevelUp:(lvl,progress)=>app.timelapse.setLevelUp(lvl,progress),
+        setTrailCutoff:v=>app.timelapse.setTrailCutoff(v),
+        setMarkerCutoff:v=>app.timelapse.setMarkerCutoff(v),
+        precache:()=>app.timelapse.precache(),
+        lodStatus:opts=>app.renderer.lodStatus(client.state,opts?.strictScene),
+        photoStats:()=>app.timelapse.photoStats(),
+        zoneMusicAt:(x,z,night)=>client.request('zone-music',{x,z,night:!!night}),
+        levelUpSound:()=>client.request('levelup-sound'),
+        firstMovementTime:()=>firstMovementTime(app.timelapse.data),
+        playerStats:()=>({
+          loaded:!!app.renderer?.timelapsePlayer,
+          path:app.timelapse.playerActorMeta?.path??null,
+          skyElf:!!app.timelapse.playerActorMeta?.skyElf,
+          anims:app.timelapse.playerActorMeta?.anims??null,
+          hideNpcs:!!app.renderer?.timelapseState?.hideNpcs,
+          pos:app.renderer?.timelapsePlayer?.pos??null,
+          animId:app.timelapse.playerAnimId,
+        }),
+        gearStats:()=>({
+          gearReady:!!app.timelapse.gearManifest&&!!app.timelapse.bakedSkinTexture,
+          skyElfLoaded:!!app.timelapse.playerActorMeta?.skyElf,
+          equippedSlots:Object.keys(app.timelapse.equipped||{}).length,
+          bakedBytes:app.timelapse.bakedSkinTexture?512*512*4:0,
+          weaponCount:app.renderer?.timelapseGearProps?.length??0,
+        }),
+        state:()=>app.timelapse.snapshot(),
+        close:()=>app.timelapse.close(),
+      },
     };
 }

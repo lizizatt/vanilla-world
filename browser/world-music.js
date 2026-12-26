@@ -5,7 +5,7 @@ const FADE=2;
 export class MusicPlayer {
   constructor({request,context,now=()=>performance.now(),random=Math.random}) {
     Object.assign(this,{requestMusic:request,context,clock:now,random,isNight:false,enabled:true,battle:false,battlePlay:false,cues:new Map(),cueWanted:new Set()});
-    this.volume=.5;this.set=0;this.area=undefined;this.areaAt=-1e9;this.nextAt=0;this.silence=[0,0];this.tracks=0;
+    this.volume=.5;this.set=0;this.area=undefined;this.areaAt=-1e9;this.areaCooldownMs=1000;this.nextAt=0;this.silence=[0,0];this.tracks=0;
     this.pending=false;this.current=undefined;this.playing=new Set();this.errors=0;this.lastError='';this.serial=0;
   }
   get night() {return this.isNight;}
@@ -50,7 +50,7 @@ export class MusicPlayer {
       }
       return;
     }
-    if(area!==this.area&&now-this.areaAt>1000){
+    if(area!==this.area&&now-this.areaAt>this.areaCooldownMs){
       this.area=area;this.areaAt=now;this.resolved=false;
       this.requestMusic({token:++this.serial,area,night:this.night,track:false});
     }

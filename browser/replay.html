@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en" data-app="replay">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; media-src blob:; object-src 'none'; base-uri 'none'">
+  <title>Azeroth Replay</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body data-timelapse="true">
+  <h1 class="sr-only">Azeroth Replay</h1>
+  <main>
+    <section class="viewport" aria-label="Interactive 3D replay view">
+      <canvas id="world" tabindex="0" aria-label="World view. Drag to orbit, scroll to zoom."></canvas>
+      <div id="welcome">
+        <h2 id="welcome-title">Azeroth Replay</h2>
+        <p class="welcome-tag">Relive your 1–60 journey across Azeroth in 3D.</p>
+        <div id="welcome-actions">
+          <button id="select" class="primary" type="button" disabled>Select your Classic 1.12 Data folder</button>
+          <input id="files" type="file" webkitdirectory multiple hidden aria-label="Select Classic Data folder">
+          <div id="folder-extras">
+            <button type="button" id="different" hidden>Choose a different folder</button>
+            <button type="button" id="fallback" disabled>Choose folder as files</button>
+            <button type="button" id="forget">Forget folder</button>
+          </div>
+        </div>
+        <p class="welcome-help">Pick the <strong>Data</strong> folder of your Classic 1.12 install, then load your AutoBiographer timelapse JSON. Files stay on your computer.</p>
+        <p class="welcome-note">An unofficial fan project, not affiliated with or endorsed by Blizzard Entertainment.</p>
+      </div>
+      <div id="flight-hud" hidden><div class="fh-compass"><div class="fh-card"></div><i class="fh-fwd"></i></div><div class="fh-drum"></div><output class="fh-rate"></output></div>
+      <canvas id="swe1r-heat" width="144" height="144" hidden></canvas><canvas id="swe1r-hud" width="144" height="144" hidden></canvas>
+      <div class="meters" hidden><strong id="drive-state"></strong><span id="motion"></span><div id="boost-bar" hidden><span class="bb-track"><b id="boost-fill"></b></span><output id="boost-sec"></output></div><strong id="speed">000</strong><b id="direction">IDLE</b></div>
+    </section>
+    <div class="interface">
+      <div class="overlay"><span id="status" role="status">Preparing graphics...</span></div>
+      <div id="time-hud" hidden><span id="ist-clock">12:00 IST</span><label id="time-speed" hidden><input id="time-scale" type="range" min="0" max="4" step="1" value="1"><output id="time-scale-label">1x</output></label></div>
+      <div class="overlay" id="camera-blocked" role="status" hidden></div>
+      <div id="race-prompt" hidden></div><div id="race-hud" hidden><b id="race-lap"></b><b id="race-time"></b><b id="race-pos"></b><span id="race-best"></span><span id="race-delta"></span><span id="race-laps"></span><span id="race-gate"></span><span id="race-arrow"></span><span id="race-range"></span></div>
+      <div id="race-board" hidden></div><div id="hit-flash" hidden></div><div id="boost-fx" hidden></div><div id="race-banner" hidden></div><div id="race-countdown" hidden></div>
+      <div id="track-editor" hidden><canvas id="te-canvas"></canvas><div id="te-bar"></div><aside id="te-panel"><select id="te-track"></select><button id="te-remove" hidden></button><input id="te-name"><select id="te-mode"></select><select id="te-vehicle"></select><input id="te-laps"><span id="te-breakoff"></span><span id="te-dirty" hidden></span><ol id="te-list"></ol><fieldset id="te-gate-box" hidden></fieldset><p id="te-status"></p></aside></div>
+      <dialog id="race-menu" aria-labelledby="race-menu-title"><form method="dialog" id="game-menu"><h2 id="race-menu-title">Replay Menu</h2>
+        <div id="menu-tabs" role="tablist"><button type="button" role="tab" data-tab="game" aria-selected="true">Replay</button><button type="button" role="tab" data-tab="options" aria-selected="false">Options</button><button type="button" role="tab" data-tab="diagnostics" aria-selected="false">Diagnostics</button><button type="button" role="tab" data-tab="data" aria-selected="false">Data</button></div>
+        <section class="menu-page" data-page="game" role="tabpanel"><button value="resume" autofocus>Resume</button><button type="button" id="menu-timelapse">Load Timelapse JSON</button><button type="button" id="menu-map">World map (M)</button><button type="button" id="fly" data-close hidden></button><button type="button" id="drive" data-close hidden></button><button type="button" id="overview" data-close hidden></button><button type="button" id="unstuck" data-close hidden></button><button type="button" id="reset" data-close hidden></button><button type="button" id="race-restart" hidden></button><button type="button" id="race-abandon" hidden></button><button type="button" id="menu-garage" hidden></button><button type="button" id="race-editor" hidden></button></section>
+        <section class="menu-page" data-page="options" role="tabpanel" hidden>
+          <fieldset><legend>Graphics</legend><label><input id="clouds" type="checkbox" checked> Clouds</label><label><input id="planet" type="checkbox" checked> Planet view</label><label>Cloud quality <select id="cloud-quality"><option value="auto" selected>Auto</option><option value="standard">Standard</option><option value="high">High</option></select></label><label><input id="weather" type="checkbox" checked> Weather</label><label>Weather quality <select id="weather-quality"><option value="auto" selected>Auto</option><option value="low">Low</option><option value="standard">Standard</option><option value="high">High</option></select></label><label>Particles <select id="particles"><option value="off">Off</option><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></label><label><input id="horizon" type="checkbox" checked> Distant terrain</label><label><input id="scenery" type="checkbox" checked> Scenery</label><label><input id="distant" type="checkbox" checked> Distant models</label><label><input id="animate-npcs" type="checkbox" checked> Animate NPCs</label><label><input id="ocean-waves" type="checkbox" checked> Ocean waves</label><label>Memory budget <select id="memory-budget"><option value="auto" selected>Auto</option><option value="256">256 MB</option><option value="512">512 MB</option><option value="1024">1 GB</option><option value="2048">2 GB</option><option value="3072">3 GB</option></select></label></fieldset>
+          <fieldset hidden><legend>Sound</legend><input id="sound" type="checkbox"><input id="music-on" type="checkbox" checked><input id="swe1r-hud-on" type="checkbox"><input id="swe1r-sfx" type="checkbox"><input id="master-volume" type="range" value="80"><input id="music-volume" type="range" value="50"><button type="button" id="resume-sound" hidden></button><span id="sound-status"></span><input id="durability" type="checkbox"><input id="gib" type="checkbox"><input id="overheat" type="checkbox"><input id="gib-speed" type="range" value="100"><output id="gib-speed-label">100</output><input id="camera-distance" type="range" value="15"><select id="control-profile"><option value="native">Drift</option></select><button type="button" id="cockpit"></button><details id="tuning-panel"><summary>Handling</summary><div id="tuning-fields"></div><p id="tuning-status"></p><button id="tuning-apply" type="button"></button><button id="tuning-defaults" type="button"></button></details></fieldset>
+        </section>
+        <section class="menu-page" data-page="diagnostics" role="tabpanel" hidden><p id="place"></p><p id="coordinates"></p><p id="input-device"></p><p id="camera-status"></p><p id="resident"></p><p id="details"></p><p id="material-status"></p><p id="population"></p><p id="craft-status"></p><details id="resource-problems" hidden><summary>Loading issues</summary><pre id="problems"></pre></details></section>
+        <section class="menu-page" data-page="data" role="tabpanel" hidden><div class="toolbar"><button type="button" id="save" disabled>Save</button><button type="button" id="load" disabled>Load</button><button type="button" id="retry" disabled>Retry</button></div><div id="data-folder"></div><footer><span id="offline"></span><span id="permission"></span></footer></section>
+      </form></dialog>
+      <dialog id="garage" hidden><form method="dialog"><div id="garage-tabs"></div><div id="garage-skins"></div><p id="garage-note"></p><div id="garage-stats"></div><ul id="garage-races"></ul><button value="cancel"></button><button id="garage-use"></button><button id="garage-attach"></button></form></dialog>
+      <dialog id="map-panel" aria-label="World map (M or Esc to close)"><div id="map-stage"><canvas id="map-canvas" width="1600" height="1000" aria-hidden="true"></canvas><button id="map-close" type="button" aria-label="Close map">Close (M)</button><p id="map-status" role="status"></p></div></dialog>
+      <input id="tl-file" type="file" accept=".json" hidden aria-label="Load AutoBiographer timelapse JSON">
+      <section id="timelapse-hud" aria-label="Azeroth Replay HUD">
+        <div id="tl-stats">
+          <div class="tl-head"><strong id="tl-char">Azeroth Replay</strong><span id="tl-level">Lv 1</span><span id="tl-mode">Ready</span></div>
+          <div id="tl-zone">Load a timelapse JSON to begin</div>
+          <div class="tl-meta"><span id="tl-played">/played 0h 0m</span><span id="tl-dist">0.0 km</span><span id="tl-money">0c</span></div>
+        </div>
+        <div id="tl-drifting-items"></div>
+        <div id="tl-death-skulls"></div>
+        <div id="tl-char-lvlup" hidden><div class="tl-lvl-ring"></div><span id="tl-char-lvlup-text">LEVEL UP!</span></div>
+        <dialog id="tl-photo-modal" aria-label="Screenshot viewer"><img id="tl-photo-modal-img" alt="Screenshot"><p id="tl-photo-modal-label"></p><button type="button" id="tl-photo-modal-close">Close</button></dialog>
+        <div id="tl-dropzone" hidden>
+          <h2>Azeroth Replay</h2>
+          <p>Drop your exported AutoBiographer <strong>.json</strong> file here, or click below to load it.</p>
+          <button type="button" id="tl-drop-btn" class="primary">Load AutoBiographer Timelapse (.json)</button>
+        </div>
+        <div id="tl-controls">
+          <button type="button" id="tl-play">Play</button>
+          <label>Speed <select id="tl-speed"><option value="1">1x (Realtime)</option><option value="5">5x</option><option value="10">10x</option><option value="25">25x</option><option value="50">50x</option><option value="100" selected>100x</option><option value="300">300x</option><option value="1000">1000x</option><option value="3000">3000x</option><option value="6000">6000x</option><option value="12000">12000x</option></select></label>
+          <label>Zoom <input id="tl-zoom" type="range" min="0" max="100" value="20" aria-label="Camera zoom"> <output id="tl-zoom-val">20</output></label>
+          <label>Camera <select id="tl-camera"><option value="follow" selected>Follow</option><option value="orbital">Orbital Globe</option><option value="free">Free Fly</option></select></label>
+          <button type="button" id="tl-north" title="Snap camera north-up">N</button>
+          <label><input id="tl-lock-cam" type="checkbox"> Lock camera</label>
+          <label><input id="tl-unlock-cam" type="checkbox"> Unlock camera</label>
+          <label><input id="tl-sync-time" type="checkbox" checked> Sync sky/time</label>
+          <label>Trail <input id="tl-trail-cutoff" type="range" min="0" max="100" value="100" aria-label="Trail history cutoff"> <output id="tl-trail-cutoff-val">&infin;</output></label>
+          <label>Markers <input id="tl-marker-cutoff" type="range" min="0" max="100" value="100" aria-label="Milestone history cutoff"> <output id="tl-marker-cutoff-val">&infin;</output></label>
+          <div class="tl-scrub-wrap"><input id="tl-scrub" type="range" min="0" max="1000" value="0" aria-label="Timelapse timeline"><div id="tl-ticks"></div></div>
+          <button type="button" id="tl-precache" title="Pre-warm terrain tiles along the trail">Precache Terrain</button>
+          <button type="button" id="tl-load">Load JSON</button>
+          <button type="button" id="tl-close">Exit</button>
+        </div>
+      </section>
+      <p id="error" role="alert" hidden></p>
+    </div>
+  </main>
+  <dialog id="loading-screen" aria-labelledby="loading-title" aria-describedby="loading-tip">
+    <canvas id="loading-art" aria-hidden="true" hidden></canvas>
+    <div class="loading-frame">
+      <p class="loading-kicker">Azeroth Replay</p>
+      <h2 id="loading-title">Entering Azeroth</h2>
+      <p id="loading-stage" role="status" aria-live="polite">Opening local Data...</p>
+      <div class="loading-bar">
+        <progress id="loading-progress" role="progressbar" max="1"></progress>
+        <canvas id="loading-bar-art" aria-hidden="true" hidden></canvas>
+      </div>
+      <p id="loading-count"></p>
+      <p id="loading-tip">Your files stay on your computer. Distant scenery and water continue streaming after entry.</p>
+      <p id="loading-warning" role="status"></p>
+    </div>
+  </dialog>
+  <script type="module" src="./world-app.js"></script>
+</body>
+</html>

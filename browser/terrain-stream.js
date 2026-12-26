@@ -43,7 +43,7 @@ export class TerrainStream {
     this.source=source;this.wasm=wasm;this.emit=emit;
     this.tiles=new Map();this.cache=new BudgetedCache(TERRAIN_CACHE_BYTES);this.errors=new Map();this.missingMinimaps=new Map();this.far=[];this.farDone=new Set();this.failedFar=[];
     this.farMisses=new Set();this.cachedMinimaps=0;this.farCacheOff=false;
-    this.loads=0;this.cacheHits=0;this.minimaps=0;this.busy=false;this.generation=0;
+    this.loads=0;this.cacheHits=0;this.minimaps=0;this.busy=false;this.generation=0;this.farBatch=1;
     this.preparing=new Map();
   }
   async init(manifest) {
@@ -94,10 +94,12 @@ export class TerrainStream {
     }
   }
   removeTile(index){this.preparing.delete(index);this.tiles.delete(index);this.errors.delete(`tile:${index}`);}
-  addHorizon(region,x,y){this.far.push({region,x,y});}
+  addHorizon(region,x,y){this.far.push({region,x,y});this.farSorted=false;}
   prioritize(region,x,y) {
+    this.focus={region,x,y};
     this.far.sort((a,b)=>(a.region===region?0:10000)+Math.hypot(a.x-x,a.y-y)-
       (b.region===region?0:10000)-Math.hypot(b.x-x,b.y-y));
+    this.farSorted=true;
   }
   decode(bytes) {
     const texture=new this.wasm.SceneTexture(bytes);
@@ -131,6 +133,7 @@ export class TerrainStream {
     this.busy=true;
     const generation=this.generation;
     try {
+      if(this.focus&&!this.farSorted&&this.far.length)this.prioritize(this.focus.region,this.focus.x,this.focus.y);
       if(!this.nearOnly&&this.far.length&&this.source.fingerprint&&!this.farCacheOff){
         if(await this.drainCachedFar(generation))return true;
         if(generation!==this.generation)return;
@@ -165,12 +168,14 @@ export class TerrainStream {
           this.errors.set(`tile:${tile.index}`,`Terrain texture ${path}: ${error.message||error}`);
         }
       }else if(!this.nearOnly&&this.catalog&&this.far.length){
+        const batchCount=Math.max(1,this.farBatch||1);
+        for(let bi=0;bi<batchCount&&this.far.length;bi++){
         const patch=this.far.shift(),id=`${patch.region}:${patch.x}:${patch.y}`;
-        if(this.farDone.has(id))return;
+        if(this.farDone.has(id))continue;
         this.farDone.add(id);
         const map=this.manifest.regions[patch.region].map;
         const path=this.catalog.get(key(`${map}\\map${patch.x}_${patch.y}.blp`));
-        if(!path){this.missingMinimaps.set(id,`${map} ${patch.x},${patch.y}`);this.failedFar.push(patch);return;}
+        if(!path){this.missingMinimaps.set(id,`${map} ${patch.x},${patch.y}`);this.failedFar.push(patch);continue;}
         try {
           const shouldDefer=()=>generation!==this.generation;
           const texture=this.source.readTexture?await this.source.readTexture(path,'minimap',shouldDefer)
@@ -184,9 +189,10 @@ export class TerrainStream {
           if(error.code==='DEFERRED'){this.farDone.delete(id);this.far.unshift(patch);return true;}
           this.errors.set(id,`Minimap ${map} ${patch.x},${patch.y}: ${error.message||error}`);this.failedFar.push(patch);
         }
+        }
       }
     }finally{this.busy=false;}
-    return [...this.tiles.values()].some(t=>!t.done&&!this.errors.has(`tile:${t.index}`));
+    return [...this.tiles.values()].some(t=>!t.done&&!this.errors.has(`tile:${t.index}`))||(this.farBatch>1&&!this.nearOnly&&!!this.catalog&&this.far.length>0);
   }
   snapshot() {
     return {pending:[...this.tiles.values()].filter(t=>!t.done).length,cache:this.cache.size,

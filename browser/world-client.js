@@ -17,6 +17,9 @@ export class WorldClient {
   stopLoadingArt(){this.worker?.postMessage({action:'stop-loading-art'});}
   sky(){this.worker?.postMessage({action:'sky'});}
   hudArt(){this.worker?.postMessage({action:'hud-art'});}
+  itemIcons(items){this.worker?.postMessage({action:'item-icons',items});}
+  precacheTerrain(tiles){this.worker?.postMessage({action:'precache-terrain',tiles});}
+  setReplayMode(enabled=true){this.worker?.postMessage({action:'replay-mode',enabled});}
   worldmap(names){this.worker?.postMessage({action:'worldmap',names});}
   animate(on){this.worker?.postMessage({action:'animate',on});}
   waves(on){this.worker?.postMessage({action:'waves',on});}
@@ -81,7 +84,7 @@ export class WorldClient {
       if(data.error)request.reject(new Error(data.error));else request.resolve(data.result);
     };
   }
-  frame(dt,throttle,steer,flags,focus,distant=true,view,pitch=0,simTime,podEnabled,podControl) {
+  frame(dt,throttle,steer,flags,focus,distant=true,view,pitch=0,simTime,podEnabled,podControl,areaFocus) {
     if(!!focus!==this.poseFlying){this.discardFrame();this.poseFlying=!!focus;}
     const hop=!!(flags&8)&&!focus;
     if(hop&&!this.hopHeld)this.pendingHop=++this.hopSequence;
@@ -93,6 +96,7 @@ export class WorldClient {
     if(view!==undefined)this.pendingFrame.view=view;
     if(simTime!==undefined)this.pendingFrame.simTime=simTime;
     if(podEnabled!==undefined)this.pendingFrame.podEnabled=podEnabled;
+    if(areaFocus!==undefined)this.pendingFrame.areaFocus=areaFocus;
     this.flushFrame();
   }
   discardFrame() {

@@ -2,9 +2,10 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { shellManifest, stampServiceWorker } from './shell-manifest.mjs';
 
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json':'application/json', '.svg':'image/svg+xml', '.glb':'model/gltf-binary', '.jpg':'image/jpeg' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json':'application/json', '.svg':'image/svg+xml', '.glb':'model/gltf-binary', '.jpg':'image/jpeg', '.jpeg':'image/jpeg', '.png':'image/png', '.adt':'application/octet-stream', '.m2':'application/octet-stream', '.wmo':'application/octet-stream', '.blp':'application/octet-stream' };
 // Served files = the generated shell manifest (import graph, re-read per second so new files need no restart) plus optional local-only assets.
-const optional = /^\/(?:vehicles\/[a-z0-9-]+\.glb|local\/npc-spawns\.json|world-map-art\.jpg|npc-pack\.json)$/;
+const optional = /^\/(?:vehicles\/[a-z0-9-]+\.glb|local\/npc-spawns\.json|world-map-art\.jpg|npc-pack\.json|zephras-heightmap\.json|zephras-minimap\.png)$/;
+const wowfRoute = /^\/wowf\/(?:manifest\.json|gear-manifest\.json|(?:zephras|riverglades)\/[a-z0-9_]+\.(?:adt|blp)|(?:m2|wmo|tex)\/[a-z0-9_]+\.(?:m2|wmo|blp)|screenshots\/[A-Za-z0-9_.-]+\.(?:jpg|jpeg))$/;
 let cached = { at: 0, manifest: null, set: new Set() };
 async function shell() {
   if (Date.now() - cached.at > 1000) {
@@ -16,14 +17,15 @@ async function shell() {
   let path;
   try { path = new URL(request.url, 'http://localhost').pathname; }
   catch { response.writeHead(400).end('Invalid URL'); return; }
-  const file = path === '/' ? '/index.html' : path;
+  const file = path === '/' ? '/index.html' : path === '/replay' ? '/replay.html' : path;
   if(file==='/favicon.ico' && request.method==='GET'){response.writeHead(204).end();return;}
-  if (request.method !== 'GET' || !((await shell()).set.has(file) || optional.test(file))) {
+  const isWowf = wowfRoute.test(file);
+  if (request.method !== 'GET' || !((await shell()).set.has(file) || optional.test(file) || isWowf)) {
     response.writeHead(404).end('Not found');
     return;
   }
   try {
-    let bytes = await readFile(new URL(file==='/local/npc-spawns.json'?'../runtime/browser/npc-spawns.json':file==='/local/world-map.jpg'?'../runtime/browser/world-map.jpg':file==='/npc-pack.json'?'../runtime/browser/npc-pack.json':`.${file}`, import.meta.url));
+    let bytes = await readFile(new URL(isWowf ? `../runtime/browser${file}` : file==='/local/npc-spawns.json'?'../runtime/browser/npc-spawns.json':file==='/local/world-map.jpg'?'../runtime/browser/world-map.jpg':file==='/npc-pack.json'?'../runtime/browser/npc-pack.json':`.${file}`, import.meta.url));
     if (file === '/sw.js') bytes = stampServiceWorker(bytes.toString('utf8'), (await shell()).manifest);
     response.writeHead(200, {
       'Content-Type': types[file.slice(file.lastIndexOf('.'))],

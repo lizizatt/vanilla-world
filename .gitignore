@@ -29,3 +29,5 @@
 
 # User-painted world map, built on WoW map art: local only.
 /browser/world-map-art.jpg
+/browser/zephras-heightmap.json
+/browser/zephras-minimap.png

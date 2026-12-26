@@ -36,6 +36,7 @@ import {seaState} from './sea-state.js';
 import {stepWind,drawWind} from './renderer-wind.js';
 import {waveItems,setWaveMask,setShoreField} from './renderer-waves.js';
 import {weatherGroups,stepWeather,drawCurtain,drawNearWeather,drawFlash,drawBolts} from './renderer-weather.js';
+import {setTimelapseData,drawTimelapse} from './renderer-timelapse.js';
 import {initialize,prepareBody,useBody,bodyPrepared} from './renderer-init.js';
 const OCEAN_MESH_CEILING=90000;
 const DAY_SKY=[.08,.15,.20],NIGHT_SKY=[.008,.016,.045];
@@ -97,6 +98,38 @@ export class WorldRenderer {
   event(data){return event(this,data);}
   setWaveMask(mask){return setWaveMask(this,mask);}
   setShoreField(field){return setShoreField(this,field);}
+  setTimelapse(data){return setTimelapseData(this,data);}
+  lodStatus(state,strictScene=false){
+    const eyeY=this.view?.eye?.[1]??0;
+    const isZephras=this.manifest?.regions?.[this.sceneRegion]?.map==='Zephras';
+    const targetNear=isZephras||eyeY>4000||!state?.nearTerrain?.total?0:Math.min(24,state.nearTerrain.total);
+    let nearPending=targetNear?Math.max(0,targetNear-(state.nearTerrain.resident||0)):0;
+    for(const t of this.tiles.values())if(!t.material&&!t.openSea)nearPending++;
+    let farVisiblePending=0;
+    const vis=this.terrainView?.visible;
+    if(vis&&this.view){
+      const mats=this.horizonMaterials,eye=this.view.eye,look=this.view.look;
+      const R=activeBody().radius,h=Math.max(100,eye[1]);
+      const horizonR=Math.min(R*1.4,Math.sqrt(2*R*h+h*h)*1.05);
+      const maxD2=horizonR*horizonR;
+      const missing=new Set(state?.terrain?.missingMinimaps||[]);
+      for(const item of vis){
+        if(item.cell!==undefined&&item.region!==undefined&&item.near!==undefined&&!this.tiles.has(item.near)){
+          if(mats?.has(`${item.region}:${item.cell}`))continue;
+          const mapName=this.manifest?.regions?.[item.region]?.map;
+          if(mapName&&missing.has(`${mapName} ${item.cell%64},${Math.floor(item.cell/64)}`))continue;
+          const cx=item.placement[0]+266.67,cz=item.placement[1]+266.67;
+          const dx=cx-eye[0],dz=cz-eye[2];
+          if(dx*dx+dz*dz>maxD2)continue;
+          if(dx*look[0]-eye[1]*look[1]+dz*look[2]<-2000)continue;
+          farVisiblePending++;
+        }
+      }
+    }
+    const scenePending=(state?.scene?.pending||0)+(state?.distant?.scene?.pending||0);
+    const ready=!state?.arrival&&nearPending===0&&farVisiblePending===0&&(!strictScene||scenePending===0);
+    return {nearPending,farVisiblePending,scenePending,ready};
+  }
   waveStats(){return {active:!!this.waveActive,requested:!!this.waveRequest,rev:this.waveMask?.rev,ticks:this.waveSim?.ticks,levels:this.clipItems?.length??0};}
   clearFar(){return clearFar(this);}
   uploadMaterials(){return uploadMaterials(this);}
@@ -138,16 +171,17 @@ export class WorldRenderer {
     }
     const origin=flight?[Math.round(flight[0]),Math.round(flight[2])]:[state[11],state[12]];
     const p=[state[0]-origin[0],state[1],state[2]-origin[1]];
-    const {look,near,up:cameraUp}=cameraView(this,state,flight,dt,origin,settings,lookBack);
+    let {look,near,up:cameraUp}=cameraView(this,state,flight,dt,origin,settings,lookBack);
+    if(this.timelapseState&&!this.timelapseState.hideNpcs)near=Math.min(near,0.25);
     const {right,up}=cameraAxes(look,cameraUp);
     this.cameraLook=look;
     const aspect=width/height;
     this.view={eye:[this.camera[0]+origin[0],this.camera[1],this.camera[2]+origin[1]],right,up,look,aspect,near};
     const planetOn=(!!flight||BEND_ALWAYS)&&settings.planet!==false,pf=this.planet=planetFactorsFor(activeBody(),planetOn?this.view.eye[1]:0,planetOn);pf.mesh=planetOn&&!!settings.globeMesh;pf.registry=planetOn&&!!settings.globeRegistry;
     const clock=this.clock??=new SimClock(DAY,1);
-    clock.scale=flight?Math.min(sanitiseScale(settings.timeScale),this.warpCap??Infinity):1;
+    clock.scale=this.timelapseTimeScale!==undefined?Math.min(Math.max(0,this.timelapseTimeScale),this.warpCap??Infinity):(flight?Math.min(sanitiseScale(settings.timeScale),this.warpCap??Infinity):1);
     if(this.podTime!==undefined)clock.set(this.podTime);else clock.step(dt);
-    const cc=this.cloudClock??=new CloudClock(time);cc.step(dt,clock.scale);pf.flowScale=cc.stretch;pf.flowCycles=cc.cycles;
+    const cc=this.cloudClock??=new CloudClock(time);cc.step(dt,this.timelapseCloudScale??clock.scale);pf.flowScale=cc.stretch;pf.flowCycles=cc.cycles;
     this.cloudTime=cc.time;const waterTime=this.cloudTime%7200;    stepWeather(this,dt,settings,flight);stepWind(this,dt);
     this.timeOfDay=this.podTime??this.timeLock??clock.now();
         const sea=seaState(this.view.eye[0],this.view.eye[2],this.weather?.on?this.weather.state.level:0,activeFramedBody().centre,activeFramedBody().radius,this.wind?.on?this.wind.sample.strength:undefined);
@@ -197,9 +231,11 @@ export class WorldRenderer {
     const fxIn={...this.fxInput,...this.fxOverride},beam=beamState({throttle:fxIn.throttle,boosting:fxIn.boosting,heat:fxIn.heat,health:fxIn.health});
 const lamps=[],draws=[],selection=this.cameraBlocked?{selected:[],omitted:0}:
       sceneSelection(this.instances.filter(i=>(settings.distant!==false || !i.distant)&&
-        (!i.distant||sceneReady(i,this.assets,this.textures))),this.assets,(instance,asset)=>
+        (!i.distant||sceneReady(i,this.assets,this.textures))&&
+        (!this.timelapseState?.hideNpcs||!i.id.includes(':npc:'))),this.assets,(instance,asset)=>
         sceneVisible(asset.bounds,this.sceneMatrix(instance,this.manifest.regions[this.sceneRegion],origin),
-          this.camera,right,up,look,aspect));
+          this.camera,right,up,look,aspect),
+        this.timelapseState?{maxInstances:4096,maxTriangles:4000000,maxDraws:8192}:undefined);
     const append=(asset,instance,m,textures,items,rigid=false)=>{
         if(rigid&&pf.bend>0)m=rigidPodMatrix(m,state,this.view.eye,activeFramedBody(),Array.isArray(rigid)?rigid:undefined);
         if(rigid&&instance===this.craft?.instance)this.rigidCraftMatrix=Array.from(m);
@@ -230,7 +266,8 @@ const lamps=[],draws=[],selection=this.cameraBlocked?{selected:[],omitted:0}:
           if(rigid&&pf.bend>0){u.fill(0,base,base+3);u[base+60]=0;}
           u[base+16]=aspect;u[base+17]=time;u[base+18]=batch.water?1:0;u[base+19]=near;u.set(m,base+20);
           if(batch.intake&&instance===this.craft?.instance)writeIntakeMatrix(u,base+20,m,batch.intake,this.intakeAngle||0);
-          u[base+36]=batch.alphaCutoff||0;u[base+37]=batch.emissive?1:batch.sidn?2+(batch.sidn[0]>>4<<8|batch.sidn[1]>>4<<4|batch.sidn[2]>>4):0;u[base+38]=instance.distant&&!instance.landmark?1:0;
+          const zephrasUntex = item.texture === this.white && this.manifest?.regions?.[this.sceneRegion]?.map === 'Zephras';
+          u[base+36]=batch.alphaCutoff||0;u[base+37]=instance.id==='prop:timelapse:player'?(batch.emissive?1:0.55):(batch.emissive&&!zephrasUntex?1:batch.sidn?2+(batch.sidn[0]>>4<<8|batch.sidn[1]>>4<<4|batch.sidn[2]>>4):0);u[base+38]=instance.distant&&!instance.landmark?1:0;
           u[base+39]=distance<128?1:coverage;
 if(batch.beam&&instance.craft&&beam)u.set(beam,base+56);else u.fill(0,base+56,base+60);
           draws.push({asset,batch,item,distant:instance.distant,craft:instance.craft,pipeline:batch.pipeline,distance});
@@ -251,7 +288,7 @@ if(batch.beam&&instance.craft&&beam)u.set(beam,base+56);else u.fill(0,base+56,ba
     if(wreckFrameNow)this.wreck.parts.forEach((p,i)=>append(p.asset,p.instance,partMatrix(wreckFrameNow.subarray(i*7,i*7+7),p.center,this.wreck.scale,origin),this.craft.textures,this.craft.items));
     else if((!flight||this.showCraftInFlight)&&this.craft&&this.cameraMode!=='cockpit')append(this.craft.asset,this.craft.instance,
       craftMatrix(state,origin,this.craft.metadata.scale),this.craft.textures,this.craft.items,true);
-    for(const p of [...(this.props||[]),...(this.launchProps||[]),...[domeDraw(this,activeBody().id,time)].filter(Boolean)]){const c=Math.cos(p.yaw),s=Math.sin(p.yaw),k=p.scale;
+    for(const p of [...(this.props||[]),...(this.launchProps||[]),...(this.timelapseProps||[]),...(this.timelapsePlayer&&!this.timelapseState?.hideNpcs?[this.timelapsePlayer,...(this.timelapseGearProps||[]),...(this.timelapseState?.currentInst===2991?(this.timelapseZephrasNpcs||[]):[])]:[]),...[domeDraw(this,activeBody().id,time)].filter(Boolean)]){const c=Math.cos(p.yaw),s=Math.sin(p.yaw),k=p.scale;
       append(p.craft.asset,p.craft.instance,p.space==='craft'?craftMatrix([p.pos[0],p.pos[1],p.pos[2],p.yaw,0],origin,k):
         new Float32Array([c*k,0,-s*k,0,0,k,0,0,s*k,0,c*k,0,p.pos[0]-origin[0],p.pos[1],p.pos[2]-origin[1],1]),p.craft.textures,p.craft.items);}
     if(!this.wreck&&!flight&&this.craft?.flame&&this.cameraMode!=='cockpit') {
@@ -297,15 +334,6 @@ if(batch.beam&&instance.craft&&beam)u.set(beam,base+56);else u.fill(0,base+56,ba
       drawFlash(this,cloudPass);
       if(settings.farClouds!==false&&pf.globe>0)this.drawBodyClouds(cloudPass,this.cloudTime??time,daylight,near);cloudPass.end();
     }
-    if(!this.cameraBlocked&&propDraws.length) {
-      const propPass=encoder.beginRenderPass({colorAttachments:[{view:this.context.getCurrentTexture().createView(),loadOp:'load',storeOp:'store'}],
-        depthStencilAttachment:depthAttachment('props',this.depth.createView())});
-      for(const {asset,batch,item,pipeline} of propDraws) {
-        propPass.setPipeline(pipeline);propPass.setBindGroup(0,item.group,[item.offset]);propPass.setVertexBuffer(0,asset.vertices);
-        propPass.setIndexBuffer(asset.indices,'uint32');propPass.drawIndexed(batch.indexCount,1,batch.firstIndex);
-      }
-      propPass.end();
-    }
     const fx=this.particles,quality=QUALITY[settings.particles]??QUALITY.medium;
     if(fx)fx.quality=quality;
     const craft=this.craft;
@@ -340,7 +368,16 @@ if(batch.beam&&instance.craft&&beam)u.set(beam,base+56);else u.fill(0,base+56,ba
       this.wreck.parts.forEach((p,i)=>{const f=wreckFrameNow.subarray(i*7,i*7+7);emitDebris(fx,p.memo??={},[f[0],f[1],f[2]],wreckAge,sdt,size,`w${i}`,WRECK_SECONDS);});
     }
     this.particleCount=fx?.count||0;
-    if(!this.cameraBlocked){drawNearWeather(this,encoder,near,dt,depthAttachment('fx',this.depth.createView()));drawBolts(this,encoder,near,depthAttachment('fx',this.depth.createView()));drawWind(this,encoder,near,origin,depthAttachment('fx',this.depth.createView()));}
+    if(!this.cameraBlocked){drawNearWeather(this,encoder,near,dt,depthAttachment('fx',this.depth.createView()));drawBolts(this,encoder,near,depthAttachment('fx',this.depth.createView()));drawWind(this,encoder,near,origin,depthAttachment('fx',this.depth.createView()));drawTimelapse(this,encoder,near,pf);}
+    if(!this.cameraBlocked&&propDraws.length) {
+      const propPass=encoder.beginRenderPass({colorAttachments:[{view:this.context.getCurrentTexture().createView(),loadOp:'load',storeOp:'store'}],
+        depthStencilAttachment:depthAttachment('props',this.depth.createView())});
+      for(const {asset,batch,item,pipeline} of propDraws) {
+        propPass.setPipeline(pipeline);propPass.setBindGroup(0,item.group,[item.offset]);propPass.setVertexBuffer(0,asset.vertices);
+        propPass.setIndexBuffer(asset.indices,'uint32');propPass.drawIndexed(batch.indexCount,1,batch.firstIndex);
+      }
+      propPass.end();
+    }
     this.device.queue.submit([encoder.finish()]);
     return {horizonTiles:distant.length,detailedTiles:this.tiles.size,sceneInstances:this.instances.length,
       culledTerrainDraws:allTerrain.length-terrain.length,

@@ -7,6 +7,7 @@ import {loadLoadingArt} from './loading-art.js';
 import {moonSource,MOON_SEED} from './moon-source.js';
 import {poleBodySource,withPoleTiles} from './pole-source.js';
 import {graftSource} from './graft-source.js';
+import {withWowfOverlay} from './wowf-source.js';
 import {errorFields,isRequestId} from './worker-rpc.js';
 
 let source,wasm,busy=false,receipt,active;
@@ -40,6 +41,7 @@ async function pump() {
       else if(job.folder==='elune'&&job.graft)source=graftSource(moonSource(),await openDataSource(job.graft,progress),{bodyId:'elune',seed:MOON_SEED});
       else source=job.folder==='elune'?moonSource():await openDataSource(job.folder,progress);
       if(job.poles)source=withPoleTiles(source,job.poles);
+      if(job.wowf)source=withWowfOverlay(source);
       if(job.loadingArt&&!artStopped)void loadLoadingArt(source,bytes=>{
         const texture=new SceneTexture(bytes);
         try{return {...JSON.parse(texture.metadata()),rgba:texture.rgba()};}

@@ -71,6 +71,7 @@ export function reset(r,{keepPlanet=false}={}) {
   r.admissionFade?.active.clear();
   for(const item of r.materialPending.values())r.releaseMaterial(item.gpu);
   r.materialPending.clear();
+  r.horizonMaterials?.clear();
   for(const texture of r.minimapAtlases)texture.destroy();r.minimapAtlases=[];
   r.manifest=undefined;r.pendingEvents=[];
 }
@@ -116,6 +117,7 @@ export function event(r,data) {
       !Number.isInteger(data.x)||!Number.isInteger(data.y)||data.x<0||data.x>=64||data.y<0||data.y>=64)
       throw Error('Invalid minimap upload');
     farColour(r,activeBody(),data.region*4096+data.x+64*data.y,{rgba:data.rgba});
+    (r.horizonMaterials??=new Set()).add(`${data.region}:${data.x+64*data.y}`);
     r.device.queue.writeTexture({texture:r.minimapAtlases[data.region],origin:[data.x*MINIMAP_SIZE,data.y*MINIMAP_SIZE]},
       data.rgba,{bytesPerRow:MINIMAP_SIZE*4},[MINIMAP_SIZE,MINIMAP_SIZE]);
   }
@@ -226,7 +228,8 @@ export function event(r,data) {
     if(merged.length!==r.instances.length||merged.some((i,n)=>i!==r.instances[n]))r.instances=merged;
     r.admissionFade??=new AdmissionFade();
     r.admissionFade.update(r.instances.filter(i=>r.assets.has(i.key)&&
-      (!i.distant||sceneReady(i,r.assets,r.textures))).map(i=>i.id),performance.now()/1000);
+      (!i.distant||sceneReady(i,r.assets,r.textures))).map(i=>i.id),performance.now()/1000,
+      r.timelapseState?4096+1024:1024+256);
     const wanted=new Set(r.instances.map(i=>i.id));
     for(const [key,item] of r.items)if((wanted&&!wanted.has(item.id)) || !r.assets.has(item.key)){
       r.items.delete(key);

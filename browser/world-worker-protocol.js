@@ -5,14 +5,15 @@ import {MusicService} from './music.js';
 import {SkyService} from './sky.js';
 import {WorldMapService} from './worldmap.js';
 import {HudArtService} from './hud-art.js';
-import {ready,source,world,timings,postFrameVisuals,openWorld,runFrame,restoreWorld,resetWorld,retryWorld,
+import {ItemIconService} from './item-icons.js';
+import {ready,source,world,manifest,timings,postFrameVisuals,openWorld,runFrame,restoreWorld,resetWorld,retryWorld,precacheTerrain,setReplayMode,
   requireWorld,setPopulation,setActorsOn,setWavesOn,waveMask,shoreRows,setMemoryBudget,stopLoadingArt,farAck,farReject,snapshot,settleAfterAction,rebindRenderer,
   finishFrame,scheduleTerrainMaterials,sceneFault} from './world-engine.js';
-import {formatError,validateHop,validateSampleTime,validateParkedPose,validateTuning} from './world-worker-logic.js';
+import {formatError,focusRegionOf,validateHop,validateSampleTime,validateParkedPose,validateTuning} from './world-worker-logic.js';
 import {pod} from './world-engine.js';
 import {validatePodControl} from './pod-attitude.js';
 
-let music,sky,worldMap,hudArt;
+let music,sky,worldMap,hudArt,itemIcons,playerActor;
 
 // Messages that must never wait behind the serialized world queue; returns true when consumed.
 export function routeImmediate(data) {
@@ -48,6 +49,21 @@ export function routeImmediate(data) {
     void hudArt.request(()=>source!==owner);
     return true;
   }
+  if(data.action==='item-icons'){
+    if(!source||!Array.isArray(data.items))return true;
+    const owner=source;
+    if(itemIcons?.source!==owner)itemIcons=new ItemIconService(owner,(data,transfers)=>postMessage(data,transfers),wasmTypes);
+    void itemIcons.request(data.items,()=>source!==owner);
+    return true;
+  }
+  if(data.action==='precache-terrain'){
+    void precacheTerrain(data.tiles);
+    return true;
+  }
+  if(data.action==='replay-mode'){
+    setReplayMode(data.enabled!==false);
+    return true;
+  }
   if(data.action==='far-ack'){farAck(data.token,data.producer);return true;}
   if(data.action==='far-reject'){farReject(data.token,data.producer);return true;}
   return false;
@@ -58,6 +74,74 @@ export async function handle(message) {
   if(message.action==='prop-model')return loadProp(source,wasmTypes,String(message.path));
   if(message.action==='open')return openWorld(message);
   requireWorld();
+  if(message.action==='zone-music'){
+    const x=Number(message.x)||0,z=Number(message.z)||0,night=!!message.night;
+    const fReg=focusRegionOf(manifest,[x,0,z]);
+    const area=manifest?.regions?.[fReg]?.map==='Zephras'?141:(world.area_at?world.area_at(x,z):world.area())||14;
+    if(!music||music.source!==source)music=new MusicService(source,()=>{});
+    const catalog=await music.load(()=>false);
+    const set=catalog.set(area),{silence,paths}=catalog.tracks(set,night);
+    if(!paths.length)return {area,set,silence,path:null,bytes:[]};
+    const path=paths[Math.floor(Math.random()*paths.length)];
+    const bytes=await source.read(path,{background:false});
+    return {area,set,silence,path,bytes:Array.from(bytes)};
+  }
+  if(message.action==='levelup-sound'){
+    for(const p of ['Sound\\Interface\\LevelUp.wav','Sound\\Interface\\LevelUp2.wav']){
+      try{
+        const bytes=await source.read(p,{background:false});
+        if(bytes?.byteLength)return Array.from(bytes);
+      }catch{}
+    }
+    return [];
+  }
+  if(message.action==='player-actor'){
+    const candidates=message.path?[String(message.path)]:[
+      'Creature\\HighElf\\HighElfFemale_Mage.m2',
+      'Character\\NightElf\\Female\\NightElfFemale.m2',
+      'Character\\Human\\Female\\HumanFemale.m2',
+    ];
+    const skins=Array.isArray(message.skins)?JSON.stringify(message.skins):'[]';
+    const geosets=Array.isArray(message.geosets)?JSON.stringify(message.geosets):null;
+    for(const p of candidates){
+      try{
+        const bytes=await source.read(p,{background:false});
+        const model=wasmTypes.SceneModel.m2(bytes,p,skins,geosets);
+        const posed=JSON.parse(model.metadata());
+        let asset;
+        try{asset={vertices:model.vertices(),indices:model.indices(),batches:posed.batches};}finally{model.free();}
+        const textures=[];
+        for(const key of new Set(asset.batches.map(b=>b.texture&&b.texture.replaceAll('/','\\').toLowerCase()).filter(Boolean))){
+          try{
+            const tex=new wasmTypes.SceneTexture(await source.read(key,{background:false}));
+            try{textures.push({key,...JSON.parse(tex.metadata()),rgba:tex.rgba()});}finally{tex.free();}
+          }catch{}
+        }
+        playerActor?.actor?.free();
+        let actor=null,anims={stand:0,walk:0,run:0,swimIdle:0,swim:0,mount:0};
+        try{
+          actor=wasmTypes.SceneActor.create(bytes,p,skins,geosets);
+          anims={
+            stand:actor.duration(0),
+            walk:actor.duration(4),
+            run:actor.duration(5),
+            swimIdle:actor.duration(41),
+            swim:actor.duration(42),
+            mount:actor.duration(91),
+          };
+        }catch{}
+        playerActor={actor,path:p,vertexCount:actor?actor.vertex_count():0,anims};
+        return {path:p,asset,textures,bounds:posed.bounds,anims,skyElf:p.includes('skyelf_female')};
+      }catch{}
+    }
+    return null;
+  }
+  if(message.action==='player-actor-pose'){
+    if(!playerActor?.actor)return null;
+    const animId=Number(message.animId)||0,t=Number(message.time)||0;
+    const verts=playerActor.actor.pose(animId,t);
+    return {vertices:verts};
+  }
   if(message.action==='wave-mask')return waveMask(message.center,message.rowStart,message.rowCount);
   if(message.action==='shore-rows')return shoreRows(message.center,message.rowStart,message.rowCount);
   if(message.action==='launch-objects'){pod.setObjects(message.objects);return true;}

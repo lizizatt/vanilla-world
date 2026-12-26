@@ -21,10 +21,13 @@ function syncSettings() {
   $('particles').value=settings.particles;$('time-scale').value=String(TIME_SCALES.indexOf(sanitiseScale(settings.timeScale)));$('time-scale-label').textContent=sanitiseScale(settings.timeScale)?sanitiseScale(settings.timeScale)+'x':'Paused';$('cloud-quality').value=settings.cloudQuality;$('weather').checked=settings.weather!==false;$('weather-quality').value=settings.weatherQuality;$('animate-npcs').checked=settings.animateNpcs;$('ocean-waves').checked=settings.waves!==false;
   music.setEnabled(settings.music);$('music-on').checked=settings.music;
   $('control-profile').value=settings.controls;$('camera-distance').value=settings.cameraDistance;
-  $('keyboard-guide').textContent=settings.controls==='legacy'
-    ?'W/S thrust/reverse · A/D steer · Up/Down pod pitch · X/Space brake · J hop · Shift boost · C drift · U unstuck · F9 reset.'
-    :'W/S thrust/reverse · A/D steer · Up/Down pod pitch · X brake · J hop · Shift boost · Space/C drift · U unstuck · F9 reset.';
-  canvas.setAttribute('aria-label',`World. ${$('keyboard-guide').textContent} More controls in Controls and settings.`);
+  const kg=$('keyboard-guide');
+  if(kg){
+    kg.textContent=settings.controls==='legacy'
+      ?'W/S thrust/reverse · A/D steer · Up/Down pod pitch · X/Space brake · J hop · Shift boost · C drift · U unstuck · F9 reset.'
+      :'W/S thrust/reverse · A/D steer · Up/Down pod pitch · X brake · J hop · Shift boost · Space/C drift · U unstuck · F9 reset.';
+    canvas.setAttribute('aria-label',`World. ${kg.textContent} More controls in Controls and settings.`);
+  }
   syncSound();
 }
 function syncSound() {
