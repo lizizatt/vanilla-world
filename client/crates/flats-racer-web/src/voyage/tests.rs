@@ -1487,6 +1487,77 @@ fn full_world_bounds_bracket_ocean_without_granting_wdl_collision() {
     assert!(m.validate().is_err());
 }
 
+pub(crate) fn custom_region_fixture() -> Manifest {
+    let mut m = fixture(0.0);
+    let bounds = [[41, 33, 42, 34], [28, 51, 29, 52]];
+    m.version = 3;
+    m.world_bounds = Some(bounds);
+    m.horizons = m
+        .regions
+        .iter()
+        .enumerate()
+        .map(|(region, r)| HorizonEntry {
+            region,
+            file: format!("{}.wdl", r.map),
+            bytes: 1,
+            sha256: "0".repeat(64),
+            source_bounds: bounds[region],
+        })
+        .collect();
+    m.regions.push(Region {
+        id: "zephras".into(),
+        map: "Zephras".into(),
+        tile_origin: [25, 22],
+        tile_count: [1, 1],
+        placement: [-10_000.0, 4000.0],
+        frame: 0,
+    });
+    m.tiles.push(TileEntry {
+        region: 2,
+        x: 25,
+        y: 22,
+        file: "Zephras_25_22.adt".into(),
+        bytes: 0,
+        sha256: String::new(),
+    });
+    m
+}
+
+#[test]
+fn custom_region_terrain_supports_ground_until_evicted() {
+    let m = custom_region_fixture();
+    let mut world = Voyage::from_manifest(m.clone()).unwrap();
+    let [x, z] = m.tile_placement(2);
+    let point = [x + 2.0, z + 2.0];
+    assert_eq!(world.sample(point).region, 2);
+    assert_eq!(world.sample(point).availability, 1);
+    assert_eq!(world.sample(point).ground, None);
+    assert_eq!(world.sample([1000.0, 20.0]).water, Some(0.0));
+
+    let mut tile = crate::world::tests::flat_tile(25, 22);
+    for p in tile.chunks.iter_mut().flat_map(|c| &mut c.positions) {
+        p[2] = 42.0;
+    }
+    tile.chunks[0].indices = vec![0, 17, 1];
+    world.validate_tile(2, &tile).unwrap();
+    world.prepared_tile = Some((2, tile));
+    world.commit_tile(2).unwrap();
+    let geometry = world.geometry(2).unwrap();
+    assert_eq!(geometry.len(), 21);
+    assert!(geometry.as_chunks::<7>().0.iter().all(|v| v[1] == 42.0));
+    assert_eq!(world.sample(point).availability, 0);
+    assert!((world.sample(point).ground.unwrap() - 42.0).abs() < 0.001);
+    assert!(world.horizon_seams(2).unwrap().is_empty());
+
+    world.remove_tile(2);
+    assert_eq!(world.sample(point).availability, 1);
+    assert_eq!(world.sample(point).ground, None);
+
+    let mut invalid = m;
+    invalid.tiles[2].region = invalid.regions.len();
+    assert!(Voyage::from_manifest(invalid).is_err());
+}
+
 #[test]
 fn durability_overheat_wears_engines_and_impacts_hurt_by_speed() {
     let mut world = Voyage::from_manifest(fixture(0.0)).unwrap();

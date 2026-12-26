@@ -1402,7 +1402,7 @@ export function drawTimelapse(r, encoder, near, pf) {
     depthStencilAttachment: depthAttachment('fx', r.depth.createView()),
   });
 
-  if (r.zephrasReal && (ts.hideNpcs || r.tiles.size === 0)) {
+  if (r.zephrasReal && r.tiles.size === 0) {
     pass.setPipeline(r.zephrasReal.pipeline);
     pass.setBindGroup(0, r.zephrasReal.group);
     pass.setVertexBuffer(0, r.zephrasReal.vbuf);

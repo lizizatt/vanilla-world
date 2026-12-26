@@ -291,7 +291,7 @@ pub fn with_poles(manifest_json: &str, spec_json: &str) -> Result<String, JsValu
 
 pub(crate) fn exterior_cells(grid: &[Option<usize>]) -> Vec<bool> {
     let mut exterior = vec![false; grid.len()];
-    for region in 0..(grid.len() / 4096).min(2) {
+    for region in 0..grid.len() / 4096 {
         let base = region * 4096;
         let mut queue = VecDeque::new();
         for i in 0..4096 {
@@ -338,7 +338,7 @@ impl Voyage {
         (0..self.manifest.regions.len()).find_map(|r| self.cell(r, p).and_then(|c| self.grid[c]))
     }
     pub(crate) fn exterior_ocean(&self, p: [f64; 2]) -> Option<usize> {
-        (0..2).find(|&region| {
+        (0..self.manifest.base_regions()).find(|&region| {
             if (region == 0 && p[0] >= self.manifest.ocean[0])
                 || (region == 1 && p[0] < self.manifest.ocean[2])
             {
@@ -360,17 +360,21 @@ impl Voyage {
 impl Voyage {
     /// Only exterior-connected, WDT-absent cells; never an expected but unloaded ADT.
     pub fn exterior_geometry(&self, region: usize) -> Result<Vec<f32>, JsValue> {
-        if region >= 2 {
-            return Err(JsValue::from_str("Unknown ocean region"));
-        }
-        let r = &self.manifest.regions[region];
+        let r = self
+            .manifest
+            .regions
+            .get(region)
+            .ok_or_else(|| JsValue::from_str("Unknown ocean region"))?;
         let mut vertices = Vec::new();
+        if r.frame != 0 || self.manifest.horizon(region).is_none() {
+            return Ok(vertices);
+        }
         for cell in 0..4096 {
             if !self.exterior[region * 4096 + cell] {
                 continue;
             }
-            let x = (cell % 64) as f64 * TILE;
-            let z = (cell / 64) as f64 * TILE;
+            let x = ((cell % 64) as f64 - f64::from(r.tile_origin[0])) * TILE;
+            let z = ((cell / 64) as f64 - f64::from(r.tile_origin[1])) * TILE;
             let gx = r.placement[0] + x;
             if (region == 0 && gx >= self.manifest.ocean[0] - 0.01)
                 || (region == 1 && gx < self.manifest.ocean[2] - 0.01)
@@ -685,6 +689,47 @@ pub(crate) mod tests {
         assert!(!sea[19 * 64 + 20]);
         assert!(sea[18 * 64 + 20]);
         assert!(sea[4096 + 20 * 64 + 20]);
+    }
+
+    #[test]
+    fn custom_region_exterior_uses_its_source_grid_and_requires_a_horizon() {
+        let mut m = crate::voyage::tests::custom_region_fixture();
+        let point = [-10_000.0 + TILE + 5.0, 4005.0];
+        let world = Voyage::from_manifest(m.clone()).unwrap();
+        assert!(world.exterior_geometry(2).unwrap().is_empty());
+        assert_eq!(world.sample(point).availability, 2);
+
+        let mut wdl = b"REVM\x04\0\0\0\x12\0\0\0FOAM\0\x40\0\0".to_vec();
+        let offset = (wdl.len() + 4096 * 4) as u32;
+        for i in 0..4096 {
+            wdl.extend(if i == 22 * 64 + 25 { offset } else { 0 }.to_le_bytes());
+        }
+        wdl.extend(b"ERAM");
+        wdl.extend(1090u32.to_le_bytes());
+        wdl.resize(wdl.len() + 1090, 0);
+        m.horizons.insert(
+            0,
+            HorizonEntry {
+                region: 2,
+                file: "Zephras.wdl".into(),
+                bytes: wdl.len(),
+                sha256: "0".repeat(64),
+                source_bounds: [25, 22, 26, 23],
+            },
+        );
+        let mut world = Voyage::from_manifest(m.clone()).unwrap();
+        world.add_horizon(2, &wdl).unwrap();
+        let patches = world.horizon_patches(2).unwrap();
+        assert_eq!(patches, [25.0, 22.0, -10_000.0, 4000.0, 2.0]);
+        let exterior = world.exterior_geometry(2).unwrap();
+        assert_eq!(exterior.len(), (4096 - 1) * 42);
+        assert_eq!(exterior[0], (-25.0 * TILE) as f32);
+        assert_eq!(exterior[2], (-22.0 * TILE) as f32);
+        assert_eq!(world.exterior_ocean(point), Some(2));
+        assert_eq!(world.sample(point).water, Some(0.0));
+
+        m.horizons.push(m.horizons[0].clone());
+        assert!(Voyage::from_manifest(m).is_err());
     }
     #[test]
     fn missing_or_malformed_wdt_never_becomes_a_valid_empty_ocean_map() {

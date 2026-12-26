@@ -101,8 +101,7 @@ export class WorldRenderer {
   setTimelapse(data){return setTimelapseData(this,data);}
   lodStatus(state,strictScene=false){
     const eyeY=this.view?.eye?.[1]??0;
-    const isZephras=this.manifest?.regions?.[this.sceneRegion]?.map==='Zephras';
-    const targetNear=isZephras||eyeY>4000||!state?.nearTerrain?.total?0:Math.min(24,state.nearTerrain.total);
+    const targetNear=eyeY>4000||!state?.nearTerrain?.total?0:Math.min(24,state.nearTerrain.total);
     let nearPending=targetNear?Math.max(0,targetNear-(state.nearTerrain.resident||0)):0;
     for(const t of this.tiles.values())if(!t.material&&!t.openSea)nearPending++;
     let farVisiblePending=0;

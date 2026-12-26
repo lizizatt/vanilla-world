@@ -102,10 +102,10 @@ function prepareTerrain(read, decode=true) {
   read.ready=false;
   return (async()=>{
     try {
-      const entry=manifest.tiles[read.index],isZephras=manifest.regions[entry.region]?.map==='Zephras';
+      const entry=manifest.tiles[read.index];
       if(decode)read.bytes=await owner.read(assetPath(entry),{shouldDefer:()=>!current()});
       const steps=(function*(){
-        if(decode&&!isZephras){
+        if(decode){
           target.begin_tile(read.index,read.bytes);yield;
           while(!target.step_tile())yield;
           read.metadata=target.prepared_tile_placements(read.bytes);yield;
@@ -150,7 +150,6 @@ function flushGeometry() {
       tiles.push({index,version:tileVersions.get(index),placement:placements[index],vertices:world.geometry(index)});yield;
     }
     for(const index of resident){
-      if(manifest.regions[manifest.tiles[index].region]?.map==='Zephras')continue;
       seams.push({index,vertices:world.horizon_seams(index)});yield;
     }
     return {event:'detail',tiles,removed:[...geometryRemoved],seams};
@@ -280,8 +279,7 @@ async function stream(p,pin,fill=false) {
     discardTerrainRead();
   }
   for(const index of resident) if(!wanted.includes(index)) {
-    const isZephras=manifest.regions[manifest.tiles[index].region]?.map==='Zephras';
-    if(!isZephras)world.remove_tile(index);
+    world.remove_tile(index);
     scene.removeTile(tileKey(index));terrain.removeTile(index);terrainErrors.delete(index);
     if(terrainMaterials.delete(index) && !terrainMaterials.size)cancelMaterialTimer();
     resident.delete(index);tileVersions.delete(index);detailReady.delete(index);removed.push(index);evictions++;
@@ -318,21 +316,18 @@ async function stream(p,pin,fill=false) {
     const started=performance.now();
     try {
       if('error' in read)throw read.error;
-      const isZephras=manifest.regions[entry.region]?.map==='Zephras';
-      if(!isZephras)world.commit_tile(index);
+      world.commit_tile(index);
       scene.commitTile(tileKey(index),read.scene);
       terrainRead=undefined;
       sceneFocus=undefined;
       resident.add(index);loads++;peak=Math.max(peak,resident.size);
-      if(!isZephras){
-        const vertices=postFrameVisuals?undefined:world.geometry(index);
-        const version=++nextTileVersion;tileVersions.set(index,version);detailReady.delete(index);
-        tiles.push({index,version,placement:placements[index],vertices});
-        terrainMaterials.add(index);
-      }
+      const vertices=postFrameVisuals?undefined:world.geometry(index);
+      const version=++nextTileVersion;tileVersions.set(index,version);detailReady.delete(index);
+      tiles.push({index,version,placement:placements[index],vertices});
+      terrainMaterials.add(index);
     } catch(error) {
       discardTerrainRead();
-      if(manifest.regions[entry.region]?.map!=='Zephras')world.remove_tile(index);
+      world.remove_tile(index);
       scene.removeTile(tileKey(index));
       recordTerrainFailure(index,error);
     } finally {
@@ -345,26 +340,28 @@ async function stream(p,pin,fill=false) {
   if(tiles.length || removed.length) {
     if(postFrameVisuals)queueGeometry(tiles,removed);
     else {
-      const seams=Array.from(resident).filter(index=>manifest.regions[manifest.tiles[index].region]?.map!=='Zephras').map(index=>({index,vertices:world.horizon_seams(index)}));
+      const seams=Array.from(resident,index=>({index,vertices:world.horizon_seams(index)}));
       sendDetail({event:'detail',tiles,removed,seams});
     }
     report(failures.size?`${failures.size} unavailable terrain tiles; retry after correcting access/data.`:`Detailed terrain ready: ${resident.size}/${LIMIT} tiles.`);
   }
 }
-/** Pole frame and Zephras regions have no WDL, so they carry no horizon patches or exterior water. */
-const horizonRegionCount=()=>manifest.regions.filter(r=>!r.frame&&r.map!=='Zephras').length;
 async function buildHorizon(wdls) {
   horizon={patches:0,vertices:0,gpuBytes:0,cpuParsedBound:0,wasmPeakBytes:0,regions:[]};
   const start=performance.now();
-  const regionCount=horizonRegionCount();
-  for(let region=0;region<regionCount;region++)world.add_horizon(region,wdls[region]);
-  const patchesByRegion=wdls.map((_,region)=>world.horizon_patches(region));
-  const total=patchesByRegion.reduce((n,p)=>n+p.length/5,0);
-  for(let region=0;region<regionCount;region++) {
+  const patchesByRegion=new Map();
+  let total=0;
+  for(const {region,file} of manifest.horizons??[]){
+    const map=manifest.regions[region].map;
+    world.add_horizon(region,wdls[region]??await source.read(`World\\Maps\\${map}\\${file}`));
+    const patches=world.horizon_patches(region);
+    patchesByRegion.set(region,patches);total+=patches.length/5;
+  }
+  for(const [region,patches] of patchesByRegion) {
     if(manifest.version!==4){const exterior=world.exterior_geometry(region);
     water?.setExterior(region,exterior);
     postMessage({event:'exterior-water',region,placement:manifest.regions[region].placement,vertices:exterior},[exterior.buffer]);}
-    const patches=patchesByRegion[region],indices=world.horizon_indices(region);
+    const indices=world.horizon_indices(region);
     horizon.gpuBytes+=indices.byteLength;
     postMessage({event:'horizon-index',region,indices},[indices.buffer]);
     horizon.regions.push({region,patches:patches.length/5});
@@ -387,8 +384,7 @@ async function buildHorizon(wdls) {
 function focusRegion(p) {return focusRegionOf(manifest,p);}
 /** Re-post the static horizon (index buffers and patch vertices) to a fresh consumer; the world already holds it, so this only reads. */
 async function replayHorizon(token) {
-  const regionCount=horizonRegionCount();
-  for(let region=0;region<regionCount;region++) {
+  for(const {region} of manifest.horizons??[]) {
     if(token!==rebindToken)return;
     if(manifest.version!==4){const exterior=world.exterior_geometry(region);water?.setExterior(region,exterior);postMessage({event:'exterior-water',region,placement:manifest.regions[region].placement,vertices:exterior},[exterior.buffer]);}
     const patches=world.horizon_patches(region),indices=world.horizon_indices(region);
@@ -413,7 +409,7 @@ export async function rebindRenderer(replay=true) {
   materialGeneration++;materialBusy=false;materialFrameReady=false;
   cancelMaterialTimer();discardTerrainRead();far?.close();
   actors?.close();actorFocus=undefined;water?.clear();
-  for(const index of resident) {if(manifest.regions[manifest.tiles[index].region]?.map!=='Zephras')world.remove_tile(index);scene.removeTile(tileKey(index));terrain.removeTile(index);terrainErrors.delete(index);evictions++;}
+  for(const index of resident) {world.remove_tile(index);scene.removeTile(tileKey(index));terrain.removeTile(index);terrainErrors.delete(index);evictions++;}
   resident.clear();tileVersions.clear();detailReady.clear();terrainMaterials.clear();
   detailPending=undefined;detailBusy=false;geometryJob=undefined;geometryRevision++;geometryDirty=false;geometryPending.clear();geometryRemoved.clear();
   sentAssets=new Set();sentTextures=new Set();sentInstances=new Map();sentSceneRegion=undefined;sceneSignature='';
@@ -738,7 +734,7 @@ export function snapshot() {
   horizon.wasmPeakBytes=Math.max(horizon.wasmPeakBytes,wasm.memory.buffer.byteLength);
   const terrainState=terrain.snapshot();
   const clock=performance.now();
-  if(clock-areaTime>500){areaTime=clock;const fReg=flightFocus?focusRegion([flightFocus[0],0,flightFocus[1]]):0;areaId=flightFocus&&world.area_at&&manifest.regions[fReg]?.map!=='Zephras'?world.area_at(flightFocus[0],flightFocus[1]):world.area();}
+  if(clock-areaTime>500){areaTime=clock;areaId=flightFocus&&world.area_at?world.area_at(flightFocus[0],flightFocus[1]):world.area();}
   const resources=arrivalLoading?arrivalResources(scene):undefined;
   if(scene)scene.loadingKeys=resources?new Set([...resources.keys,...resources.textures,...resources.roots]):undefined;
   const arrival=arrivalLoading?{tiles:lastNearby.slice(0,Math.min(LIMIT,ARRIVAL.tiles)),
@@ -796,17 +792,22 @@ export async function openWorld(message) {
       wdls.push(await source.read(`World\\Maps\\${map}\\${map}.wdl`));
     }
     let json=moon?pkg.moon_manifest(wdts[0],wdls[0]):world_manifest(wdts[0],wdls[0],wdts[1],wdls[1]);
-    poleBody=polesFor(message);if(poleBody)json=pkg.with_poles(json,JSON.stringify(poleFrameSpec(poleBody)));
     manifest=JSON.parse(json);
-    manifest.landmarks=!moon;// skyline landmarks (landmarks.js) belong to Azeroth's maps only
-    world=new Voyage(json);
     if(!moon&&message.wowf){
       const region=manifest.regions.length;
       manifest.regions.push({id:'zephras',map:'Zephras',tile_origin:[25,22],tile_count:[9,8],placement:[-42183-(32-25)*TILE,8652-(32-22)*TILE]});
       for(let y=22;y<=29;y++)for(let x=25;x<=33;x++){
         manifest.tiles.push({region,x,y,file:`Zephras_${x}_${y}.adt`,bytes:0,sha256:'0'.repeat(64)});
       }
+      json=JSON.stringify(manifest);
     }
+    poleBody=polesFor(message);
+    if(poleBody){
+      json=pkg.with_poles(json,JSON.stringify(poleFrameSpec(poleBody)));
+      manifest=JSON.parse(json);
+    }
+    world=new Voyage(json);
+    manifest.landmarks=!moon;// skyline landmarks (landmarks.js) belong to Azeroth's maps only
     if(manifest.world_bounds){const [x,z]=maelstromCentre(manifest);world.set_whirlpool(x,z,WHIRLPOOL_DIP.radius,WHIRLPOOL_DIP.depth);waveMaelstrom=[x,z];}else waveMaelstrom=undefined;
     waveSea=!moon;applyWaves();
     placements=manifest.tiles.map(t=>{
@@ -827,7 +828,7 @@ export async function openWorld(message) {
     const pack=await loadPopulation({loopback,source,wasm:wasmTypes});
     const population=moon?await bodyPopulation(message.folder,pack,source).catch(()=>undefined):pack;
     if(population)scene.setPopulation(population);
-    // Horizon initialization is synchronous before its first yield; required near work can then overlap publication.
+    // Required near work can overlap horizon publication.
     const horizonReady=buildHorizon(wdls);
     await Promise.all([horizonReady,(async()=>{
       await stream([manifest.spawn[0],manifest.spawn[2]],true,true);

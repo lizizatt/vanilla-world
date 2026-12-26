@@ -1,10 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {CameraCollision} from './camera-collision.js';
 import {cameraView,lifted} from './world-camera.js';
 import {toPlanet,localAxes} from './planet-frame.js';
+import {synthAdt} from './adt-synth.js';
+import {focusRegionOf} from './world-worker-logic.js';
+import {initSync,Voyage} from './pkg/flats_racer_web.js';
 
 const TILE=1600/3,CELLS=32;
+test('custom region ADT provides camera floor after staged admission and not after eviction',()=>{
+  initSync({module:readFileSync(new URL('./pkg/flats_racer_web_bg.wasm',import.meta.url))});
+  const regions=['Kalimdor','Azeroth','Zephras'].map((map,i)=>({
+    id:map.toLowerCase(),map,placement:[i*2000,0],tile_origin:[25,22],tile_count:[1,1],
+  }));
+  const manifest={version:3,label:'Custom terrain',regions,
+    tiles:regions.map((r,region)=>({region,x:25,y:22,file:`${r.map}_25_22.adt`,bytes:0,sha256:''})),
+    horizons:regions.slice(0,2).map((r,region)=>({region,file:`${r.map}.wdl`,bytes:1,sha256:'0'.repeat(64),source_bounds:[25,22,26,23]})),
+    world_bounds:[[25,22,26,23],[25,22,26,23]],ocean:[TILE,0,2000,TILE],sea_level:0,
+    spawn:[10,0,10,0],destination:[2010,10]};
+  const world=new Voyage(JSON.stringify(manifest)),camera=new CameraCollision(),p=[4010,20,10];
+  camera.configure(manifest);
+  assert.equal(focusRegionOf(manifest,p),2);
+  assert.equal(focusRegionOf(manifest,[4000+TILE,20,10]),1);
+  assert.equal(camera.floorY(...p),.5);
+  assert.throws(()=>world.geometry(2),/Tile is not resident/);
+  world.begin_tile(2,synthAdt(()=>40,25,22));
+  while(!world.step_tile()){}
+  world.commit_tile(2);
+  camera.event({event:'detail',removed:[],tiles:[{index:2,placement:regions[2].placement,vertices:world.geometry(2)}]});
+  assert.equal(camera.floorY(...p),40.5);
+  world.remove_tile(2);
+  camera.event({event:'detail',removed:[2],tiles:[]});
+  assert.equal(camera.floorY(...p),.5);
+  assert.throws(()=>world.geometry(2),/Tile is not resident/);
+  world.free();
+});
+
 function collisionWithGround(y,sea=0) {
   const c=new CameraCollision(),offsets=new Uint32Array(CELLS*CELLS+1);
   for(let i=1;i<offsets.length;i++)offsets[i]=1*9;
