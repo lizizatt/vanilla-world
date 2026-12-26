@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {SHORE_N,SHORE_CELL,SHORE_D_MIN,SHORE_D_MAX,buildShoreClasses,shoreSolve,shoreTexture,shoreAt} from './shore-field.js';
+import {SHORE_N,SHORE_CELL,SHORE_D_MIN,SHORE_D_MAX,buildShoreClasses,shoreSolve,shoreTexture,shoreAt,shoreClass,shoreDepthTexture} from './shore-field.js';
 import {BEACH,beachProfile,beachPeriodFraction,swashEnvelope,packBeachUniform,beachShading} from './beach-waves.js';
+import {dipDepth} from './ocean-mesh.js';
 
 const N=SHORE_N;
 // Land is z rows >= 60 (seaward normal -z); optional inlet and tidepools.
@@ -59,9 +60,50 @@ test('shoreTexture is deterministic and shoreAt reads it back',()=>{
 test('buildShoreClasses: inland water above or below sea level is not a shore (no floating beach sheet over a dry basin)',()=>{
   const sample=p=>{const o=new Float64Array(p.length/2*8);for(let n=0;n<p.length/2;n++){o[n*8]=p[n*2]<0?-55:0;o[n*8+7]=0;}return o;};
   const g=buildShoreClasses(sample,()=>[0,-100,0,0,0],[0,0],0,N);
-  const at=x=>g.data[Math.floor((x-g.origin[0])/SHORE_CELL)];
+  const at=x=>g.data[Math.floor((x-g.origin[0])/SHORE_CELL)]&3;
   assert.equal(at(-100),0,'pond at y=-55 is land');
   assert.equal(at(100),1,'water at sea level stays water');
+});
+
+test('shore class bytes carry the tile liquid depth ramp, which the clipmap tints with (no blue seam where it replaces the flat fill)',()=>{
+  const sample=p=>{const o=new Float64Array(p.length/2*8);return o;};
+  // Sea bed 14.83 yd under the surface: ramp V = 14.83/148.3 = .1 like the tile liquid's clamp(byte/255) at 1.72 byte/yd.
+  const g=buildShoreClasses(sample,(x,z)=>z<0?[1,NaN,NaN,0,0]:[0,-14.83,0,0,0],[0,0],0,N);
+  const shallow=g.data[N*N-1],unloaded=g.data[0];
+  assert.equal(shoreClass(shallow),1);assert.equal(shoreClass(unloaded),1);
+  const ramp=shoreDepthTexture(g.data);
+  assert.ok(Math.abs(ramp[N*N-1]/255-.1)<.02,`ramp ${ramp[N*N-1]/255}`);
+  assert.equal(ramp[0],255,'a tile that is not resident reads deep, like the fill');
+  const land=new Uint8Array(N*N);
+  assert.equal(shoreDepthTexture(land)[5],0);
+  assert.match(beachShading,/@binding\(9\)[^;]*shoreDepth/);
+  assert.match(beachShading,/fn beachRamp\(P:vec2f\)->f32/);
+});
+
+test('open sea with no ground under it (water, NaN ground, available) bakes deep, not the shallowest ramp (turquoise patch past the shelf)',()=>{
+  const sample=p=>{const o=new Float64Array(p.length/2*8);return o;};
+  const g=buildShoreClasses(sample,()=>[0,NaN,0,0,0],[0,0],0,N);
+  assert.equal(shoreClass(g.data[7]),1);
+  assert.equal(shoreDepthTexture(g.data)[7],255);
+});
+
+test('buildShoreClasses: the Maelstrom disc is open sea, not an inland pond (no square hole in the beach layer over the whirlpool)',()=>{
+  const wp={centre:[0,0],radius:1800};
+  // Dip plus storm waves: water far below the sea-level tolerance and varying cell to cell.
+  const sample=p=>{const o=new Float64Array(p.length/2*8);for(let n=0;n<p.length/2;n++){const r=Math.hypot(p[n*2],p[n*2+1]);o[n*8]=-dipDepth(r,{radius:1800,depth:380})+8*Math.sin(n);}return o;};
+  const surface=()=>[0,-1000,0,0,0];
+  const zeros=g=>g.data.filter(c=>c===0).length;
+  assert.ok(zeros(buildShoreClasses(sample,surface,[0,0],0,N))>0,'without the disc the lowered water reads as land');
+  assert.equal(zeros(buildShoreClasses(sample,surface,[0,0],0,N,wp)),0,'every cell inside the disc is water');
+  const pond=p=>{const o=new Float64Array(p.length/2*8);o.fill(-55);return o;};
+  const out=buildShoreClasses(pond,surface,[5000,0],0,N,wp);
+  assert.equal(zeros(out),out.data.length,'a pond outside the disc is still land');
+});
+
+test('buildShoreClasses: storm wave crests over open sea are water, not land (no foam-ringed plates across the Maelstrom approach)',()=>{
+  const sample=p=>{const o=new Float64Array(p.length/2*8);for(let n=0;n<p.length/2;n++){o[n*8]=n%2?7:-7;o[n*8+7]=1;}return o;};
+  const g=buildShoreClasses(sample,()=>[0,-1000,0,0,0],[9000,0],0,N);
+  assert.equal(g.data.filter(c=>c===0).length,0);
 });
 
 test('buildShoreClasses: unavailable tiles are water, land is 0, waves give class 2',()=>{
@@ -115,4 +157,52 @@ test('beach shader binds 7/8 and exposes the swap-point wind hook',()=>{
   assert.match(beachShading,/fn beachWind\(\)->f32 \{return seaState\(\)\.x;\}/);
   assert.match(beachShading,/fn beachApply\(/);
   assert.match(beachShading,/fn clipLive\(/);
+});
+
+// Small island (radius ~3 cells) and a narrow shoal (3 cells wide) far offshore: the field must fade out instead of steering crests into spikes.
+function island(r){const c=new Uint8Array(N*N).fill(2);for(let j=0;j<N;j++)for(let i=0;i<N;i++)if(Math.hypot(i-48,j-48)<=r)c[j*N+i]=0;return c;}
+function shoal(w){const c=new Uint8Array(N*N).fill(2);for(let j=20;j<76;j++)for(let i=48;i<48+w;i++)c[j*N+i]=0;return c;}
+const maxConf=(f,cls,ring)=>{let m=0;for(let k=0;k<N*N;k++)if(cls[k]!==0&&ring(k%N,Math.floor(k/N)))m=Math.max(m,f.conf[k]);return m;};
+
+test('a tiny island yields no confident wave field; the saddle between two islands fades out',()=>{
+  const near=(i,j)=>Math.hypot(i-48,j-48)<30;
+  const c=island(3);assert.ok(maxConf(shoreSolve(c),c,near)<.25,'tiny island');
+  const two=new Uint8Array(N*N).fill(2);
+  for(let j=0;j<N;j++)for(let i=0;i<N;i++)if(Math.hypot(i-36,j-48)<=8||Math.hypot(i-60,j-48)<=8)two[j*N+i]=0;
+  const f=shoreSolve(two);
+  assert.ok(f.conf[48*N+48]<.3,`saddle conf ${f.conf[48*N+48]}`);
+});
+
+test('a narrow shoal keeps a coherent, seaward-pointing field on its flanks',()=>{
+  const cls=shoal(3),f=shoreSolve(cls);
+  assert.ok(f.nx[48*N+53]>.8&&f.nx[48*N+45]<-.8);
+});
+test('confidence never lets the normal turn fast or point away from the contour gradient',()=>{
+  const f=shoreSolve(island(9));
+  for(let j=2;j<N-2;j++)for(let i=2;i<N-2;i++){
+    const k=j*N+i;if(f.conf[k]<.5)continue;
+    const turn=Math.hypot(f.nx[k+1]-f.nx[k-1],f.nz[k+1]-f.nz[k-1])/2;
+    assert.ok(turn<.14,`normal turns ${turn}/cell at ${i},${j}`);
+  }
+});
+
+test('straight coast keeps full confidence (beach waves unchanged there)',()=>{
+  const f=shoreSolve(coast());
+  for(let i=8;i<N-8;i++)assert.ok(f.conf[58*N+i]>.9);
+});
+
+test('beach displacement is bounded',()=>{
+  let max=0;
+  for(let d=-2;d<90;d+=.5)for(let t=0;t<1;t+=.05)for(const wind of [0,.35,1])max=Math.max(max,beachProfile(d,0,t,wind,1).q);
+  assert.ok(max<=BEACH.Q_MAX&&max>0);
+});
+
+test('beach phase wobble coordinate is a fixed direction, so a turning shore normal cannot slide the phase (radial streaks, rings, starbursts)',async()=>{
+  const {ALONG_DIR}=await import('./beach-waves.js');
+  assert.ok(Math.abs(Math.hypot(...ALONG_DIR)-1)<1e-9);
+  assert.ok(!/dot\(P\+bc\.b\.yz,\s*tn\)/.test(beachShading)&&!/vec2f\(-f\.n\.y,f\.n\.x\)/.test(beachShading));
+  // At the offshore-shoal repro (chart ~ 7088,7282) a 1 degree turn of the normal would have moved the old tangent-based coordinate by >100 yd.
+  const P=[7088.5,7282.3],a=.017,old=(th)=>P[0]*-Math.sin(th)+P[1]*Math.cos(th);
+  assert.ok(Math.abs(old(a)-old(0))>100);
+  assert.ok(beachShading.includes(`vec2f(${ALONG_DIR[0]},${ALONG_DIR[1]})`));
 });

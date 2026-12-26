@@ -9,6 +9,8 @@ import {waveTime} from './wave-math.js';
 import {WATER_LOOK} from './water-shader.js';
 
 const TAU=Math.PI*2;
+// Phase wobble coordinate. A fixed direction, not the local coast tangent: the tangent turns around islands and bends, and dot(P,tangent) with P ~ 1e4 yd then slides the phase by many radians per pixel (radial foam streaks, moire rings, starbursts).
+export const ALONG_DIR=[.8,.6];
 export const BEACH={
   L0:28,D0:40,E:4,                 // deep wavelength (yd), shoaling reference distance, offset that keeps the wavelength finite at the line
   PERIOD:1024/200,                 // beach wave period (s): 200 periods per master period
@@ -18,6 +20,7 @@ export const BEACH={
   ZONE:[70,90],RUP:8,SWASH:.07,    // wave zone fades out between these distances; swash run-up (yd landward of the line) and sheet height
   FADE:[150,240],GEO:[70,130],     // foam/normal fade and vertex-displacement fade by eye distance (yd)
   WINDOW_FADE:[.36,.46],
+  Q_MAX:3.5,                       // hard bound on the shoreward crest displacement (yd); the full-wind maximum is LEAN x 1.6 = 3.4
 };
 export const beachPeriodFraction=t=>{const x=t/BEACH.PERIOD;return x-Math.floor(x);};
 const smoothstep=(e0,e1,x)=>{const s=Math.min(1,Math.max(0,(x-e0)/(e1-e0)));return s*s*(3-2*s);};
@@ -43,7 +46,7 @@ export function beachProfile(d,along,tFrac,wind=.35,weight=1){
   const dh=-A*1.6*.5*c**.6*Math.sin(tw)*warp*thetaDot,jac=1-lean*dh;
   const line=(TAU*(2*Math.sqrt(B.D0*B.E)/B.L0+tFrac)+.55*Math.sin(along/41+1.7)+.35*Math.sin(along/17-.6))/TAU,wash=line-Math.floor(line),env=swashEnvelope(wash);
   const sheet=smoothstep(env.front-.5,env.front+.4,d)*(1-smoothstep(env.tail-1.5,env.tail,d))*weight;
-  return {h,q:lean*h,slope:dh/Math.max(jac,.08),b,c,jac,sheet,sheetH:B.SWASH*sheet*(1-smoothstep(0,5,d)),wash};
+  return {h,q:Math.min(lean*h,B.Q_MAX),slope:dh/Math.max(jac,.08),b,c,jac,sheet,sheetH:B.SWASH*sheet*(1-smoothstep(0,5,d)),wash};
 }
 
 /** Uniform block (8 floats): a=(on, field origin x,z render-relative, 1/window) b=(period fraction, render origin x, z, 0). */
@@ -59,6 +62,7 @@ export const beachShading=`
 struct Beach {a:vec4f,b:vec4f};
 @group(0) @binding(7) var<uniform> bc:Beach;
 @group(0) @binding(8) var shoreTex:texture_2d<f32>;
+@group(0) @binding(9) var shoreDepth:texture_2d<f32>;
 struct BF {d:f32,n:vec2f,w:f32};
 struct BS {h:f32,q:f32,slope:vec2f,n:vec2f,d:f32,w:f32,b:f32,c:f32,sheet:f32,sheetH:f32,wash:f32,crest:f32,geo:f32};
 // Swap point for the weather: 0..1 wind strength driving the beach swell (seaState().x today; a procedural wind function can replace this one line).
@@ -87,7 +91,7 @@ fn beachSurface(P:vec2f,eyeXZ:vec2f)->BS {
   let w=f.w*(1.0-bSmooth(${BEACH.FADE[0].toFixed(1)},${BEACH.FADE[1].toFixed(1)},dist))*step(${(-BEACH.RUP-2).toFixed(1)},f.d);
   s.w=w;if(w<=.001){return s;}
   s.geo=1.0-bSmooth(${BEACH.GEO[0].toFixed(1)},${BEACH.GEO[1].toFixed(1)},dist);
-  let d=f.d;let tn=vec2f(-f.n.y,f.n.x);let along=dot(P+bc.b.yz,tn);
+  let d=f.d;let along=dot(P+bc.b.yz,vec2f(${ALONG_DIR[0]},${ALONG_DIR[1]}));
   let dd=max(d,0.0)+${BEACH.E.toFixed(1)};let psi=2.0*sqrt(${BEACH.D0.toFixed(1)}*dd);
   let thetaDot=${(TAU/BEACH.L0).toFixed(5)}*sqrt(${BEACH.D0.toFixed(1)}/dd)*step(0.0,d);
   let theta=${TAU.toFixed(5)}*(psi/${BEACH.L0.toFixed(1)}+bc.b.x)+.55*sin(along/41.0+1.7)+.35*sin(along/17.0-.6);
@@ -99,7 +103,7 @@ fn beachSurface(P:vec2f,eyeXZ:vec2f)->BS {
   let c=.5+.5*cos(tw);let lean=${BEACH.LEAN}*b;
   let h=A*pow(c,1.6);let dh=-A*.8*pow(c,.6)*sin(tw)*warp*thetaDot;
   let jac=1.0-lean*dh;
-  s.h=h;s.q=lean*h;s.b=b;s.c=c;
+  s.h=h;s.q=min(lean*h,${BEACH.Q_MAX.toFixed(1)});s.b=b;s.c=c;
   s.slope=f.n*(dh/max(jac,.08));
   let lineTheta=${TAU.toFixed(5)}*(${(2*Math.sqrt(BEACH.D0*BEACH.E)/BEACH.L0).toFixed(5)}+bc.b.x)+.55*sin(along/41.0+1.7)+.35*sin(along/17.0-.6);let wp=lineTheta/${TAU.toFixed(5)};let wash=wp-floor(wp);s.wash=wash;
   let rise=bSmooth(0.0,.28,wash)*(1.0-bSmooth(.28,1.0,wash));
@@ -117,8 +121,13 @@ fn beachApply(P:vec2f,eyeXZ:vec2f,wave:ptr<function,WV>) {
   (*wave).xz=(*wave).xz-s.n*s.q*s.geo;
   (*wave).h=(*wave).h+(s.h+s.sheetH)*s.geo+${BEACH.LIFT}*clamp(s.w*4.0,0.0,1.0);
 }
-// Depth ramp for waterColor from the shore field, so the layer keeps the shallow turquoise the tile liquid would have given.
-fn beachRamp(s:BS)->f32 {return mix(1.0,clamp(s.d/70.0,0.0,1.0),clamp(s.w*3.0,0.0,1.0));}
+// Depth ramp for waterColor: the tile liquid's own ramp (real depth over 148 yd) baked into shoreDepth, so the layer tints exactly like the flat water it replaces; deep beyond the shore window.
+fn beachRamp(P:vec2f)->f32 {
+  if(bc.a.x<.5){return 1.0;}
+  let uv=(P-bc.a.yz)*bc.a.w;
+  if(any(uv<=vec2f(0.0))||any(uv>=vec2f(1.0))){return 1.0;}
+  return mix(1.0,textureSampleLevel(shoreDepth,waveSampler,uv,0.0).r,1.0-bSmooth(${BEACH.WINDOW_FADE[0]},${BEACH.WINDOW_FADE[1]},max(abs(uv.x-.5),abs(uv.y-.5))));
+}
 fn beachFoam(color:vec3f,s:BS,P:vec2f)->vec3f {
   if(s.w<=.001){return color;}
   let t=u.settings.y;let n1=bNoise(P*1.3+vec2f(t*.15,-t*.1));let n2=bNoise(P*4.1-vec2f(t*.3,t*.2));let hf=bHash(floor(P*7.0)+floor(t*9.0));

@@ -1,20 +1,21 @@
 import * as wasmTypes from './pkg/flats_racer_web.js';
-import {loadProp,loadPropTexture} from './craft-stream.js';
+import {loadProp,loadPropTexture,loadCraftModel} from './craft-stream.js';
 import {validateView} from './world-view.js';
 import {MusicService} from './music.js';
 import {SkyService} from './sky.js';
 import {WorldMapService} from './worldmap.js';
 import {HudArtService} from './hud-art.js';
+import {UiArtService} from './ui-art.js';
 import {ItemIconService} from './item-icons.js';
 import {wowfUrlForPath} from './wowf-source.js';
 import {ready,source,world,manifest,timings,postFrameVisuals,openWorld,runFrame,restoreWorld,resetWorld,retryWorld,precacheTerrain,setReplayMode,
-  requireWorld,setPopulation,setActorsOn,setWavesOn,waveMask,shoreRows,setMemoryBudget,stopLoadingArt,farAck,farReject,snapshot,settleAfterAction,rebindRenderer,
+  requireWorld,setPopulation,setActorsOn,setCreatureCollisionOn,setWavesOn,waveMask,shoreRows,setMemoryBudget,stopLoadingArt,farAck,farReject,snapshot,settleAfterAction,rebindRenderer,
   finishFrame,scheduleTerrainMaterials,sceneFault} from './world-engine.js';
 import {formatError,focusRegionOf,validateHop,validateSampleTime,validateParkedPose,validateTuning,validateMd21Actor} from './world-worker-logic.js';
 import {pod} from './world-engine.js';
 import {validatePodControl} from './pod-attitude.js';
 
-let music,sky,worldMap,hudArt,itemIcons,playerActor;
+let music,sky,worldMap,hudArt,uiArt,itemIcons,playerActor;
 
 const legacyPlayerPaths=[
   'Creature\\HighElf\\HighElfFemale_Mage.m2',
@@ -81,6 +82,7 @@ async function loadPlayerActor(message) {
 export function routeImmediate(data) {
   if(data.action==='stop-loading-art'){stopLoadingArt();return true;}
   if(data.action==='animate'){setActorsOn(data.on!==false);return true;}
+  if(data.action==='creature-collision'){setCreatureCollisionOn(data.on!==false);return true;}
   if(data.action==='waves'){setWavesOn(data.on!==false);return true;}
   if(data.action==='budget'){setMemoryBudget(data.bytes,data.gpu);return true;}
   if(data.action==='music'){
@@ -111,6 +113,13 @@ export function routeImmediate(data) {
     void hudArt.request(()=>source!==owner);
     return true;
   }
+  if(data.action==='ui-art'){
+    if(!source)return true;
+    const owner=source;
+    if(uiArt?.source!==owner)uiArt=new UiArtService(owner,(data,transfers)=>postMessage(data,transfers),wasmTypes);
+    void uiArt.request(()=>source!==owner);
+    return true;
+  }
   if(data.action==='item-icons'){
     if(!source||!Array.isArray(data.items))return true;
     const owner=source;
@@ -133,6 +142,7 @@ export function routeImmediate(data) {
 export async function handle(message) {
   await ready;
   if(message.action==='prop-texture')return loadPropTexture(source,wasmTypes,String(message.path));
+  if(message.action==='craft-model')return loadCraftModel(source,wasmTypes,message.display);
   if(message.action==='prop-model')return loadProp(source,wasmTypes,String(message.path));
   if(message.action==='open')return openWorld(message);
   requireWorld();
