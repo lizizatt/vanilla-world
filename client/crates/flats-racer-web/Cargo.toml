@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 flats-racer-physics = { path = "../flats-racer-physics" }
+benilla-dbc = { path = "../benilla-dbc" }
 benilla-formats = { path = "../benilla-formats", default-features = false }
 benilla-wdt = { path = "../benilla-wdt" }
 wasm-bindgen = "=0.2.122"
