@@ -103,9 +103,7 @@ impl AlphaAnim {
     }
 }
 
-/// Bake one scalar track, or `None` with no keys, a constant 1, or a constant ≤ 0 (the static cull
-/// already dropped the batch). A dimming constant is kept, and a band holding a non-1 value bakes
-/// that hold, a held 0 included: the static cull never saw it.
+/// Bake one scalar track, dropping identity and constants already handled by static culling.
 pub(super) fn bake_scalar_anim(
     track: &M2ScalarTrack,
     gseq_durations: &[u32],
@@ -116,7 +114,8 @@ pub(super) fn bake_scalar_anim(
         gseq_durations,
         seq,
         |v| v,
-        |c| (c - 1.0).abs() < f32::EPSILON || c <= 0.0,
+        |c| (c - 1.0).abs() < f32::EPSILON
+            || (c <= 0.0 && !super::key_anim::has_empty_sequence_slots(track)),
         |v| (v - 1.0).abs() < f32::EPSILON,
     )
 }

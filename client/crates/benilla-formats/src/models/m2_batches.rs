@@ -5,12 +5,11 @@ use std::io::Cursor;
 
 use anyhow::{Context, Result};
 use benilla_bytes::ByteExt;
-use benilla_m2::parse_m2;
-use benilla_m2::M2TextureType;
+use benilla_m2::{m2_payload, parse_m2, M2TextureType, Skin, SkinSection};
 
 use crate::Chain;
 
-use super::anim::parse_m2_animations;
+use super::anim::{modern_sequences, parse_m2_animations};
 use super::key_anim::SeqSlot;
 use super::mat_anim;
 use super::tex_anim;
@@ -69,7 +68,9 @@ fn track_constant(track: &benilla_m2::M2ScalarTrack) -> Option<f32> {
     if track.keys.is_empty() {
         return Some(1.0);
     }
-    track.constant()
+    track.constant().filter(|&value| {
+        value == 1.0 || !super::key_anim::has_empty_sequence_slots(track)
+    })
 }
 
 /// The 4 raw `u8` weights as `f32` summing to 1; a weightless vertex binds wholly to bone 0.
@@ -222,7 +223,7 @@ pub fn non_separable_billboard_bones(bytes: &[u8]) -> Vec<u16> {
     let Ok(skin) = model.parse_embedded_skin(bytes, 0) else {
         return Vec::new();
     };
-    let separable = separable_billboard_bones(model, skin.triangles(), skin.indices());
+    let separable = separable_billboard_bones(model, &skin);
     model
         .bones
         .iter()
@@ -235,12 +236,11 @@ pub fn non_separable_billboard_bones(bytes: &[u8]) -> Vec<u16> {
 /// Per bone: may the card split claim it? Yes for a non-billboard bone, and for a billboard bone
 /// that (1) wholly owns every vertex it influences and (2) every triangle touching one, checked
 /// over the whole skin, since a flap's seam ring can sit in another batch than its tip.
-fn separable_billboard_bones(
-    model: &benilla_m2::M2Model,
-    tris: &[u16],
-    lookup: &[u16],
-) -> Vec<bool> {
+fn separable_billboard_bones(model: &benilla_m2::M2Model, skin: &Skin) -> Vec<bool> {
     let mut separable = vec![true; model.bones.len()];
+    if !model.bones.iter().any(|b| b.is_billboard()) {
+        return separable;
+    }
     let mut deny = |b: usize| {
         if let Some(s) = separable.get_mut(b) {
             *s = false;
@@ -263,28 +263,67 @@ fn separable_billboard_bones(
             .map(|i| v.bone_indices[i] as usize)
     };
     // (2) A triangle not wholly on one bone denies every bone it touches, hard straddles too.
-    for t in tris.as_chunks::<3>().0 {
-        let g: Vec<usize> = t
-            .iter()
-            .filter_map(|&i| lookup.get(i as usize).map(|&x| x as usize))
-            .collect();
-        let [a, b, c] = g[..] else { continue };
-        let (sa, sb, sc) = (sole_bone(a), sole_bone(b), sole_bone(c));
-        if sa.is_some() && sa == sb && sb == sc {
-            continue; // wholly on one bone
-        }
-        for &v in &[a, b, c] {
-            let Some(vert) = model.vertices.get(v) else {
+    for section in skin.submeshes() {
+        for t in section_triangles(skin, section).as_chunks::<3>().0 {
+            let [Some(a), Some(b), Some(c)] =
+                t.map(|i| skin.resolve_vertex_index(section, i).map(|x| x as usize))
+            else {
                 continue;
             };
-            for i in 0..4 {
-                if vert.bone_weights[i] != 0 {
-                    deny(vert.bone_indices[i] as usize);
+            let (sa, sb, sc) = (sole_bone(a), sole_bone(b), sole_bone(c));
+            if sa.is_some() && sa == sb && sb == sc {
+                continue; // wholly on one bone
+            }
+            for v in [a, b, c] {
+                let Some(vert) = model.vertices.get(v) else {
+                    continue;
+                };
+                for i in 0..4 {
+                    if vert.bone_weights[i] != 0 {
+                        deny(vert.bone_indices[i] as usize);
+                    }
                 }
             }
         }
     }
     separable
+}
+
+fn section_triangles<'a>(skin: &'a Skin, section: &SkinSection) -> &'a [u16] {
+    let start = section.triangle_start as usize;
+    start
+        .checked_add(section.triangle_count as usize)
+        .and_then(|end| skin.triangles().get(start..end))
+        .unwrap_or(&[])
+}
+
+fn modern_bone_scale_anim(
+    track: &benilla_m2::M2Vec3Track,
+    durations: &[u32],
+) -> Option<BoneScaleAnim> {
+    let duration_ms = *durations.get(track.gseq as usize)?;
+    (duration_ms > 0 && track.keys.len() > 1).then(|| BoneScaleAnim {
+        duration_ms,
+        interp: track.interp != 0,
+        keys: track.keys.clone(),
+    })
+}
+
+fn modern_bone_seq_translation(
+    track: &benilla_m2::M2Vec3Track,
+    slot: usize,
+    duration_ms: u32,
+) -> Option<BoneScaleAnim> {
+    if track.gseq != 0xffff || duration_ms == 0 {
+        return None;
+    }
+    let &(lo, hi) = track.ranges.get(slot)?;
+    let keys = track.keys.get(lo as usize..=hi as usize)?;
+    (keys.len() > 1).then(|| BoneScaleAnim {
+        duration_ms,
+        interp: track.interp != 0,
+        keys: keys.to_vec(),
+    })
 }
 
 /// An in-memory M2 as render submeshes; `dir` resolves texture paths, `skins` fill `Monster1/2/3`.
@@ -293,12 +332,24 @@ pub fn parse_m2_render_submeshes(
     dir: &str,
     skins: &[Option<String>],
 ) -> Result<Vec<RenderSubmesh>> {
-    let format =
-        parse_m2(&mut Cursor::new(bytes)).map_err(|e| anyhow::anyhow!("parsing M2: {e}"))?;
+    parse_m2_render_submeshes_with_skin(bytes, None, dir, skins)
+}
+
+/// Assemble render batches from an external SKIN profile, or the legacy embedded profile.
+pub fn parse_m2_render_submeshes_with_skin(
+    bytes: &[u8],
+    skin_bytes: Option<&[u8]>,
+    dir: &str,
+    skins: &[Option<String>],
+) -> Result<Vec<RenderSubmesh>> {
+    let format = parse_m2(&mut Cursor::new(bytes)).context("parsing M2")?;
     let model = format.model();
-    let skin = model
-        .parse_embedded_skin(bytes, 0)
-        .map_err(|e| anyhow::anyhow!("embedded skin: {e}"))?;
+    let modern = model.version >= 272;
+    let payload = m2_payload(bytes)?;
+    let skin = match skin_bytes {
+        Some(sb) => Skin::parse_external_skin(sb).context("external skin")?,
+        None => model.parse_embedded_skin(bytes, 0).context("embedded skin")?,
+    };
 
     let vertex = |g: u32| {
         let v = &model.vertices[g as usize];
@@ -309,28 +360,20 @@ pub fn parse_m2_render_submeshes(
             [1.0, 1.0, 1.0, 1.0], // M2 has no MOCV; cleared below so no ATTRIBUTE_COLOR is emitted
         )
     };
-    // `triangles` index into `indices`, which index the global vertices.
-    let lookup = skin.indices();
-    let tris = skin.triangles();
-    let global = |t_range: std::ops::Range<usize>| -> Vec<u32> {
-        tris.get(t_range)
-            .unwrap_or(&[])
-            .iter()
-            .filter_map(|&t| lookup.get(t as usize).copied())
-            .map(u32::from)
-            .filter(|&g| (g as usize) < model.vertices.len())
-            .collect()
-    };
-
     // A split card turns rigidly about its pivot, while the reference skins every vertex through
     // the palette (`0x71a460`), a billboard bone's camera-replaced matrix (`0x7151f9`) one more
     // weight. The two agree only for a rigidly separable bone; the rest stay whole, skinned on a
     // rigged spawn (`billboard_joint_palette`).
-    let separable = separable_billboard_bones(model, tris, lookup);
+    let separable = separable_billboard_bones(model, &skin);
 
     // Every sequence's (anim id, absolute band, loops). The loop flag is the baked loop's clock
     // (`KeyAnim::wrap`): a one-shot such as Death must not wrap back to its opening alpha.
-    let seq_bands: Vec<(u16, (u32, u32), bool)> = {
+    let seq_bands: Vec<(u16, (u32, u32), bool)> = if modern {
+        modern_sequences(payload, 0x1c)?
+            .iter()
+            .map(|s| (s.id, (0, s.duration), s.flags & 1 == 0))
+            .collect()
+    } else {
         let (n, o) = (le_u32(bytes, 0x1c) as usize, le_u32(bytes, 0x20) as usize);
         (0..n)
             .map_while(|i| {
@@ -364,16 +407,25 @@ pub fn parse_m2_render_submeshes(
         let Some(section) = sections.get(batch.skin_section_index as usize) else {
             continue;
         };
-        let start = section.triangle_start as usize;
-        let global_indices = global(start..start + section.triangle_count as usize);
+        let global_indices: Vec<_> = section_triangles(&skin, section)
+            .as_chunks::<3>().0.iter()
+            .filter_map(|tri| {
+                let [a, b, c] = tri.map(|t| skin.resolve_vertex_index(section, t)
+                    .filter(|&g| (g as usize) < model.vertices.len()));
+                Some([a?, b?, c?])
+            })
+            .flatten()
+            .collect();
         if global_indices.is_empty() {
             continue;
         }
-        let tex_record = model
+        let tex_index = model
             .raw_data
             .texture_lookup_table
             .get(batch.texture_combo_index as usize)
-            .and_then(|&ti| model.textures.get(ti as usize));
+            .copied()
+            .filter(|&ti| (ti as usize) < model.textures.len());
+        let tex_record = tex_index.map(|ti| &model.textures[ti as usize]);
         // The record's address mode (`flags & 0x1/0x2`); repeat without a record.
         let (wrap_x, wrap_y) = tex_record.map_or((true, true), |t| (t.wrap_x, t.wrap_y));
         let (texture, skin_slot, char_slot, icon_slot) = tex_record
@@ -488,12 +540,22 @@ pub fn parse_m2_render_submeshes(
                 bone: bone_idx as u16,
                 kind: BillboardKind::from_bone_flags(bone.flags.bits())?,
                 // The glow-card pulse: the bone's global-sequence scale track.
-                scale_anim: parse_bone_scale_anim(bytes, bone_idx),
+                scale_anim: if modern {
+                    modern_bone_scale_anim(&bone.scaling, &model.global_sequences)
+                } else {
+                    parse_bone_scale_anim(bytes, bone_idx)
+                },
                 // Per-sequence translation loops (the questgiver bob: anim 0 low, 190 raised).
                 seq_translations: seq_bands
                     .iter()
-                    .filter_map(|&(id, band, _)| {
-                        Some((id, parse_bone_seq_translation(bytes, bone_idx, band)?))
+                    .enumerate()
+                    .filter_map(|(slot, &(id, band, _))| {
+                        let anim = if modern {
+                            modern_bone_seq_translation(&bone.translation, slot, band.1)
+                        } else {
+                            parse_bone_seq_translation(bytes, bone_idx, band)
+                        }?;
+                        Some((id, anim))
                     })
                     .collect(),
             })
@@ -551,6 +613,9 @@ pub fn parse_m2_render_submeshes(
                 })
             });
             sub.env_map = env_map;
+            sub.tex_index = tex_index;
+            sub.tex_type = tex_record.map(|t| t.texture_type.to_u32());
+            sub.tex_fdid = tex_record.map(|t| t.fdid).filter(|&fdid| fdid != 0);
             sub.additive = additive;
             sub.no_depth_write = no_depth_write;
             sub.no_depth_test = no_depth_test;

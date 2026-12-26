@@ -15,9 +15,10 @@ pub struct M2Track<V> {
     /// The per-sequence key-index window `(lo, hi)`, one per sequence in file order, which the
     /// reference's key search reads before any timestamp (`0x713d50`; empty means search all
     /// keys). Brackets, not the clip's keys: `hi` often lands in a later sequence's band. A band
-    /// with no keys resolves to `keys[lo]`.
+    /// with no keys resolves to `keys[lo]` in legacy tracks. v272 empty slots use an inverted
+    /// range and do not fall back to a different sequence.
     pub ranges: Vec<(u32, u32)>,
-    /// `(absolute ms, value)` keys, file order (time-ascending within a band).
+    /// `(ms, value)` keys in file order, absolute in legacy tracks and sequence-local in v272.
     pub keys: Vec<(u32, V)>,
 }
 
@@ -89,6 +90,75 @@ fn track_read<V>(
     }
 }
 
+fn track_read_v272<V>(
+    b: &[u8],
+    track_ofs: usize,
+    val_size: usize,
+    read_val: impl Fn(&[u8], usize) -> Option<V>,
+) -> M2Track<V> {
+    let Some(track) = b.bytes_at(track_ofs, 20) else {
+        return M2Track::default();
+    };
+    let arr = |b: &[u8], o: usize| -> Option<(usize, usize)> {
+        Some((b.u32_at(o)? as usize, b.u32_at(o + 4)? as usize))
+    };
+    let array = |(count, offset): (usize, usize), stride: usize| {
+        b.bytes_at(offset, count.checked_mul(stride)?)
+    };
+    let mut out = M2Track {
+        interp: track.u16_at(0).unwrap(),
+        gseq: track.u16_at(2).unwrap(),
+        ..M2Track::default()
+    };
+    let (Some(times), Some(values)) = (
+        arr(track, 4).and_then(|a| array(a, 8)),
+        arr(track, 12).and_then(|a| array(a, 8)),
+    ) else {
+        return out;
+    };
+    let times = times.as_chunks::<8>().0;
+    let values = values.as_chunks::<8>().0;
+    let max_keys = b.len() / (4 + val_size);
+    for i in 0..times.len().max(values.len()) {
+        let start = out.keys.len();
+        if let Some(((tn, to), (vn, vo))) = times
+            .get(i)
+            .and_then(|t| arr(t, 0))
+            .zip(values.get(i).and_then(|v| arr(v, 0)))
+        {
+            let n = tn.min(vn);
+            if n <= max_keys - start
+                && array((n, to), 4).is_some()
+                && array((n, vo), val_size).is_some()
+            {
+                out.keys.extend(
+                    (0..n).map_while(|k| b.u32_at(to + k * 4).zip(read_val(b, vo + k * val_size))),
+                );
+            }
+        }
+        out.ranges.push(if out.keys.len() > start {
+            (start as u32, (out.keys.len() - 1) as u32)
+        } else {
+            (u32::MAX, 0)
+        });
+    }
+    out
+}
+
+fn read_track<V>(
+    b: &[u8],
+    track_ofs: usize,
+    v272: bool,
+    val_size: usize,
+    read_val: impl Fn(&[u8], usize) -> Option<V>,
+) -> M2Track<V> {
+    if v272 {
+        track_read_v272(b, track_ofs, val_size, read_val)
+    } else {
+        track_read(b, track_ofs, val_size, read_val)
+    }
+}
+
 fn rd_vec3(b: &[u8], o: usize) -> Option<[f32; 3]> {
     Some([b.f32_at(o)?, b.f32_at(o + 4)?, b.f32_at(o + 8)?])
 }
@@ -97,26 +167,39 @@ fn rd_vec3(b: &[u8], o: usize) -> Option<[f32; 3]> {
 /// `1/0x7fff` at `0x811610`, `0x715b2f`–`0x715b46`; from the colour alpha `0x715b21` and the weight
 /// `0x715ce2`): art authors `0x8001` (−1.0) to hide a batch, which the cull (`A ≤ 0`,
 /// `0x707b3a`–`0x707b5c`) drops. Values outside `[0, 1]` are authored, not noise.
-pub(crate) fn track_fix16(b: &[u8], track_ofs: usize) -> M2ScalarTrack {
-    track_read(b, track_ofs, 2, |b, o| {
+pub(crate) fn track_fix16(b: &[u8], track_ofs: usize, v272: bool) -> M2ScalarTrack {
+    read_track(b, track_ofs, v272, 2, |b, o| {
         b.u16_at(o).map(|v| f32::from(v as i16) / 32767.0)
     })
 }
 
 /// Read a `C3Vector` (3×f32) track.
-pub(crate) fn track_vec3_timed(b: &[u8], track_ofs: usize) -> M2Vec3Track {
-    track_read(b, track_ofs, 12, rd_vec3)
+pub(crate) fn track_vec3_timed(b: &[u8], track_ofs: usize, v272: bool) -> M2Vec3Track {
+    read_track(b, track_ofs, v272, 12, rd_vec3)
 }
 
 /// Read a quaternion track: 4×f32, as vanilla does not compress quaternion keys.
-pub(crate) fn track_quat(b: &[u8], track_ofs: usize) -> M2QuatTrack {
-    track_read(b, track_ofs, 16, |b, o| {
+pub(crate) fn track_quat(b: &[u8], track_ofs: usize, v272: bool) -> M2QuatTrack {
+    read_track(b, track_ofs, v272, 16, |b, o| {
         Some([
             b.f32_at(o)?,
             b.f32_at(o + 4)?,
             b.f32_at(o + 8)?,
             b.f32_at(o + 12)?,
         ])
+    })
+}
+
+pub(crate) fn track_bone_rotation(b: &[u8], track_ofs: usize, v272: bool) -> M2QuatTrack {
+    if !v272 {
+        return track_quat(b, track_ofs, false);
+    }
+    track_read_v272(b, track_ofs, 8, |b, o| {
+        let component = |i| {
+            let v = i32::from(b.u16_at(o + i)? as i16);
+            Some((if v < 0 { v + 32768 } else { v - 32767 }) as f32 / 32767.0)
+        };
+        Some([component(0)?, component(2)?, component(4)?, component(6)?])
     })
 }
 
