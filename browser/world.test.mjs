@@ -4,6 +4,9 @@ import {WorldRenderer,renderMatrix,sceneSelection,sceneVisible} from './world-re
 import {WorldClient} from './world-client.js';
 import {validateWorldSave,LAYOUT_VERSION} from './world-store.js';
 import {moveFlight,overview} from './flight.js';
+import {localSunAt,solarTime} from './local-sun.js';
+import {activeFramedBody} from './body-shaders.js';
+import {daylightAt} from './sim-clock.js';
 
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 function clientFixture(canFrame=()=>true) {
@@ -330,6 +333,50 @@ test('direct uniform packing matches shader layouts and cached bindings follow t
     assert.equal(u[renderer.drawnScene[0].item.offset/4+18],1,'WMO liquid selects the shared water shader');
   } finally{if(old===undefined)delete globalThis.devicePixelRatio;else globalThis.devicePixelRatio=old;}
 });
+function withReplayRenderer(run) {
+  const texture=()=>({createView:()=>({})}),skyBuffer={};
+  const renderer=Object.assign(Object.create(WorldRenderer.prototype),{
+    canvas:{clientWidth:128,clientHeight:64,width:128,height:64},depth:texture(),skyBuffer,
+    context:{getCurrentTexture:texture},device:{queue:{writeBuffer(buffer,_offset,data){
+      if(buffer===skyBuffer)renderer.skyUniformData=data;
+    },submit(){}},
+    createCommandEncoder:()=>({beginRenderPass:()=>({setPipeline(){},setBindGroup(){},draw(){},end(){}}),finish:()=>({})})},
+    uploadMaterials(){},refreshOcean(){},drawTerrain(){},drawScene(){},drawShadow(){},
+    uniformData:new Float32Array(64),body:{placement:[0,0]},timelapseState:{},
+    horizon:[],tiles:new Map(),seams:new Map(),water:[],flags:[],gates:[],coast:new Map(),coastBytes:0,
+    instances:[],manifest:{regions:[]},materialPending:new Map(),minimapAtlases:[],
+  });
+  const old=globalThis.devicePixelRatio;globalThis.devicePixelRatio=1;
+  try{
+    run(renderer,(dt,settings={})=>renderer.draw(
+      [0,0,0,0,0,0,0,1,0,0,0,0,0],[0,20,0,0,0],dt,123,
+      {planet:false,clouds:false,farClouds:false,cloudQuality:'standard',...settings}));
+  }finally{if(old===undefined)delete globalThis.devicePixelRatio;else globalThis.devicePixelRatio=old;}
+}
+
+test('replay sky sync advances the sun, daylight and sky uniforms despite the dusk profile',()=>{
+  withReplayRenderer((renderer,draw)=>{
+    draw(0);
+    const duskSun=renderer.sunLocal;
+    assert.deepEqual(duskSun,renderer.gameSky.sunDirection.map(v=>v/Math.hypot(...renderer.gameSky.sunDirection)));
+    renderer.timelapseTimeScale=100;
+    renderer.clock.set(0);
+    let skyAngle;
+    for(const dt of [0,7.2]){
+      draw(dt);
+      const sun=localSunAt(activeFramedBody(),0,0,renderer.clock.now());
+      assert.deepEqual(renderer.sunLocal,sun);
+      assert.equal(renderer.localTime,solarTime(sun));
+      assert.equal(renderer.daylight,daylightAt(renderer.localTime));
+      assert.notEqual(renderer.skyUniformData[32],skyAngle);
+      skyAngle=renderer.skyUniformData[32];
+    }
+    renderer.timelapseTimeScale=undefined;
+    draw(0);
+    assert.deepEqual(renderer.sunLocal,duskSun);
+  });
+});
+
 test('GPU scene budget retains a nearest-first prefix below two million triangles',()=>{
   const instances=Array.from({length:12},(_,id)=>({id,key:'model'}));
   const assets=new Map([['model',{batches:[{indexCount:600000}]}]]);

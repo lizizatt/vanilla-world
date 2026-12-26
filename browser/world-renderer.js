@@ -198,12 +198,13 @@ export class WorldRenderer {
       fallbackColor:sky0,daylight:ambientDaylight,
     }),pf.zone);
     const sunOverride=game?.sunDirection&&Math.hypot(...game.sunDirection);
-    if(sunOverride>0) {
+    const useFixedSun=sunOverride>0&&this.timelapseTimeScale===undefined;
+    if(useFixedSun) {
       const norm=sunOverride;
       this.sunLocal=game.sunDirection.map(v=>v/norm);
       this.localTime=solarTime(this.sunLocal);
     }
-    const daylight=this.daylight=sunOverride>0?daylightAt(this.localTime):ambientDaylight;
+    const daylight=this.daylight=useFixedSun?daylightAt(this.localTime):ambientDaylight;
     const sky=game?game.fog:sky0;pf.fog=(game?game.horizon:sky).slice(0,3);
     this.gameSky=game;
     const skyFloats=Float32Array.from(game?[...game.fog,1+(game.valleyFog??0),...game.sun,0,...game.horizon,0,...game.mid,0]:new Array(16).fill(0));
