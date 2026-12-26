@@ -68,7 +68,9 @@ fn track_constant(track: &benilla_m2::M2ScalarTrack) -> Option<f32> {
     if track.keys.is_empty() {
         return Some(1.0);
     }
-    track.constant()
+    track.constant().filter(|&value| {
+        value == 1.0 || !super::key_anim::has_empty_sequence_slots(track)
+    })
 }
 
 /// The 4 raw `u8` weights as `f32` summing to 1; a weightless vertex binds wholly to bone 0.

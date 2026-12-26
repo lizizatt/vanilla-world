@@ -87,6 +87,33 @@ fn md21_model_exports_texture_metadata_and_banked_mesh_with_collision() {
 
 const NATIVE_CLIPS: [(u16, u16, u32); 3] = [(0, 1, 1000), (4, 2, 800), (5, 3, 400)];
 
+#[test]
+fn md21_alpha_keeps_batches_visible_in_empty_sequence_slots() {
+    let mut payload = native_md20(0);
+    native_sequences(&mut payload, 0x1c, [0x20; 3]);
+    let color = add_array(&mut payload, 0x48, 1, &[0; 40]);
+    let alpha = color + 20;
+    payload[alpha + 2..alpha + 4].copy_from_slice(&0xffffu16.to_le_bytes());
+    let times = add_array(&mut payload, alpha + 4, 3, &[0; 24]);
+    let values = add_array(&mut payload, alpha + 12, 3, &[0; 24]);
+    let time = add_array(&mut payload, times, 1, &[0; 4]);
+    let value = add_array(&mut payload, values, 1, &[0; 2]);
+    let skin = native_skin(0);
+    let parse = |b: &[u8]| parse_m2_render_submeshes_with_skin(&native_md21(b), Some(&skin), "", &[]).unwrap();
+    let batches = parse(&payload);
+    assert_eq!(batches.len(), 1);
+    let anim = batches[0].alpha_anim.as_ref().unwrap();
+    assert_eq!(anim.sample(Some(0), 0.0, 0.0), 0.0);
+    assert_eq!(anim.sample(Some(1), 0.0, 0.0), 1.0);
+    assert_eq!(anim.sample(Some(2), 0.0, 0.0), 1.0);
+
+    for i in 1..3 {
+        array(&mut payload, times + i * 8, 1, time);
+        array(&mut payload, values + i * 8, 1, value);
+    }
+    assert!(parse(&payload).is_empty());
+}
+
 fn native_sequences(b: &mut Vec<u8>, field: usize, flags: [u32; 3]) {
     let start = add_array(b, field, 3, &[0; 64 * 3]);
     for (i, ((id, sub, ms), flag)) in NATIVE_CLIPS.into_iter().zip(flags).enumerate() {
