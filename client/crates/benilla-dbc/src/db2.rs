@@ -320,6 +320,7 @@ impl Db2 {
             infos,
             pallet_start..pallet_start + pallet_size,
             common,
+            version,
         )?;
 
         let mut db = Db2 {
@@ -740,27 +741,38 @@ fn parse_fields(
     infos: &[u8],
     pallet: Range<usize>,
     common: &[u8],
+    version: Version,
 ) -> Result<Vec<Field>> {
+    let infos = infos.as_chunks::<STORAGE_INFO_LEN>().0;
+    // Pallets follow field order, except that WDC5 puts every scalar one before any array one.
     let mut pallet_at = pallet.start;
+    let mut array_at = None;
+    if version == Version::Wdc5 {
+        let scalars = infos
+            .iter()
+            .map(|info| u32s(&info[4..]))
+            .filter(|words| words[1] == 3)
+            .fold(0usize, |sum, words| sum.saturating_add(words[0] as usize));
+        array_at = Some(pallet.start.saturating_add(scalars));
+    }
     let mut common_at = 0usize;
     let mut fields = Vec::new();
-    for (structure, info) in structures
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(infos.as_chunks::<STORAGE_INFO_LEN>().0.iter())
-    {
+    for (structure, info) in structures.as_chunks::<4>().0.iter().zip(infos) {
         let offset_bits = usize::from(u16::from_le_bytes([info[0], info[1]]));
         let size_bits = usize::from(u16::from_le_bytes([info[2], info[3]]));
         let words = u32s(&info[4..]);
         let (extra_len, kind, a, c) = (words[0] as usize, words[1], words[2], words[4]);
-        let mut take_pallet = || {
-            let end = pallet_at
+        let mut take_pallet = |array: bool| {
+            let at = match &mut array_at {
+                Some(at) if array => at,
+                _ => &mut pallet_at,
+            };
+            let end = at
                 .checked_add(extra_len)
                 .filter(|&end| end <= pallet.end)
                 .ok_or(Error::Truncated("pallet data"))?;
-            let range = pallet_at..end;
-            pallet_at = end;
+            let range = *at..end;
+            *at = end;
             Ok::<_, Error>(range)
         };
         let size = i16::from_le_bytes([structure[0], structure[1]]);
@@ -791,10 +803,10 @@ fn parse_fields(
                 }
             }
             3 => Storage::Pallet {
-                values: take_pallet()?,
+                values: take_pallet(false)?,
             },
             4 => {
-                let values = take_pallet()?;
+                let values = take_pallet(true)?;
                 let count = c as usize;
                 if count > values.len() / 4 && !values.is_empty() {
                     return Err(Error::Invalid("pallet array count"));

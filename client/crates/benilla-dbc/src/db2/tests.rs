@@ -448,3 +448,36 @@ fn narrow_reads_ignore_junk_above_a_pallet_words_width() {
     assert_eq!(row.u8(1).unwrap(), 0xA0);
     assert_eq!(row.u32(1).unwrap(), 0xABCD_05A0);
 }
+
+#[test]
+fn wdc5_stores_scalar_pallets_before_array_pallets() {
+    let mut array = packed(4, 0, 1);
+    array.extra = 16;
+    array.c = 2;
+    let mut scalar = packed(3, 1, 1);
+    scalar.extra = 8;
+    let table = |magic, pallet| T {
+        magic,
+        flags: FLAG_NON_INLINE_ID,
+        record_size: 4,
+        fields: vec![array, scalar, packed(1, 8, 8)],
+        pallet,
+        common: vec![],
+        sections: vec![S {
+            record_count: 1,
+            // Array index 1 and scalar index 1.
+            records: le(&[0b11 | (9 << 8)]),
+            ids: vec![9],
+            ..S::default()
+        }],
+    };
+    for (magic, pallet) in [
+        (b"WDC5", vec![50, 60, 1, 2, 3, 4]),
+        (b"WDC4", vec![1, 2, 3, 4, 50, 60]),
+    ] {
+        let table = table(magic, pallet);
+        let db = Db2::parse(table.build(), &[]).unwrap();
+        assert_eq!(unsigned(&db, 9, 0), [3, 4]);
+        assert_eq!(unsigned(&db, 9, 1), [60]);
+    }
+}

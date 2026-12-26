@@ -58,7 +58,7 @@ fn db2(
 }
 
 fn light_data() -> Vec<u8> {
-    let mut fields = vec![(32, 1); 43];
+    let fields = vec![(32, 1); 43];
     let row = |id: u32, time: u32, color: u32, fog_end: f32| {
         let mut v = vec![0; 43];
         // LightParamID and Time are 16-bit columns; pallet words may have junk above them.
