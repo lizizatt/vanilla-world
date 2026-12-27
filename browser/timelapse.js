@@ -203,11 +203,10 @@ export function installTimelapse(app) {
       try {
         const eq = equipmentAt(this.data?.gearChanges, this.currentTime);
         const skins = ['HighElfFemaleMage', 'HighElfFemaleHairSkin'];
-        const native=this.gearManifest?.skyElfNative;
-        const files=native&&await loadSkyElfFiles(native).catch(()=>null);
-        const res = await app.client.request('player-actor', files
-          ?{...files,geosets:native.geosets??geosetsForEquipment(eq,this.gearManifest),skins}
-          :{skins});
+        const res = await app.client.request('player-actor', {
+          path: 'Creature\\HighElf\\HighElfFemale_Mage.m2',
+          skins,
+        });
         if (!res?.asset || !app.renderer) return;
         let textures = [...(res.textures || [])];
         if(res.md21)({baseSkin:this.baseSkin,textures}=bindSkyElfTextures(res.asset,textures,eq,this.gearManifest));
@@ -656,10 +655,12 @@ export function installTimelapse(app) {
         const duration=anims[{0:'stand',4:'walk',5:'run',41:'swimIdle',42:'swim',91:'mount'}[animId]];
         if (duration > 0 && !this.playerPosePending && (animId !== this.playerAnimId || nowMs - this.playerPoseAt >= 33)) {
           this.playerPosePending = true;
-          if(animId!==this.playerAnimId||this.playerAnimStartedAt===undefined)this.playerAnimStartedAt=nowMs;
+          const dtSec = this.playerPoseAt ? Math.min(0.25, Math.max(0, (nowMs - this.playerPoseAt) / 1000)) : 0;
+          const rate = animId === 5 ? Math.min(1.8, Math.max(0.5, vel / 7.0)) : animId === 4 ? Math.min(1.5, Math.max(0.5, vel / 2.5)) : 1.0;
+          this.playerAnimPhase = animId !== this.playerAnimId ? 0 : ((this.playerAnimPhase || 0) + dtSec * rate) % duration;
           this.playerAnimId = animId;
           this.playerPoseAt = nowMs;
-          const animTime = Math.max(0,nowMs-this.playerAnimStartedAt)/1000%duration;
+          const animTime = this.playerAnimPhase;
           void app.client?.request?.('player-actor-pose', {animId, time: animTime}).then(res => {
             this.playerPosePending = false;
             const buf = app.renderer?.timelapsePlayer?.craft?.asset?.vertices;
