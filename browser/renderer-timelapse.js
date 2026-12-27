@@ -1417,7 +1417,7 @@ export function drawTimelapse(r, encoder, near, pf) {
     }
   }
 
-  if (segCount > 0) {
+  if (segCount > 0 && ts.trailWidthPx !== 0) {
     pass.setPipeline(r.timelapsePipeline);
     pass.setBindGroup(0, r.timelapseGroup);
     pass.draw(6, segCount);

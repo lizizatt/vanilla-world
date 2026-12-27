@@ -608,7 +608,7 @@ export function installTimelapse(app) {
       ts.hideNpcs = this.zoom > 14;
       ts.showHeadBeacon = ts.hideNpcs;
       ts.showMarkers = ts.hideNpcs;
-      ts.trailWidthPx = ts.hideNpcs ? 4.5 : 2.0;
+      ts.trailWidthPx = this.zoom <= 4 ? 0 : (ts.hideNpcs ? 4.5 : 2.0);
       if (app.renderer.timelapsePlayer && s.onContinent && !ts.hideNpcs) {
         const body = activeFramedBody();
         const baseG = sampleGround(app.renderer.heightGrid, s.x, s.z, body, app.renderer.cameraFloor);
