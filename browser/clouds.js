@@ -324,6 +324,7 @@ const NF=${FUNNEL_STEPS};
   let fJit=.3*hash(v.clip.xy);
   let fDist=length(c.eye.xyz-vec3f(c.cloud.x,(BASE+TOP)*.5,c.cloud.y));
   let fWeight=(1.0-smoothstep(${F.fadeStart.toFixed(1)},${F.fadeEnd.toFixed(1)},fDist))*.95*fEdge;
+  let slabFade=smoothstep(240.0,520.0,abs(c.eye.y-c.cloud.z));
   var trans=1.0;var light=vec3f(0);
   var i=0;var j=0;
   for(var n=0;n<NS+NF;n++){
@@ -337,7 +338,8 @@ const NF=${FUNNEL_STEPS};
       let hf=s.z;
       let tail=select(1.0,1.0-cutK*smoothstep(.55,1.0,(ts-s0)/Ls),capped&&i<=nA);
       let dd=ts-s0*c.bend.y;
-      let w=(1.0-smoothstep(30000.0,c.cloud.w,dd))*.96*sEdge*tail;
+      let nearFade=smoothstep(350.0,950.0,ts);
+      let w=(1.0-smoothstep(30000.0,c.cloud.w,dd))*.96*sEdge*tail*nearFade*slabFade;
       let absorb=(1.0-exp(-s.x*select(ssB,ss,i<=nA)*.008*(1.0+${FAR_ABSORB}*c.sunCol.w)))*w;
       ${high?HIGH_TAP:'let shade=1.0;'}
       let lit=mix(.62,1.0,hf)*mix(.75,1.0,s.y)*(.7+.3*trans)*shade*mix(1.0,${1-WEATHER_LOOK.dim},s.w)*(1.0-${WEATHER.space.dim*.5}*c.near.w*s.w);

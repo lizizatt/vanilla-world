@@ -71,6 +71,7 @@ export function march(o) {
   const ex=extent(eye[1],dir[1],sceneDist,high);
   if(!ex.ns)return {alpha:0,rgb:[0,0,0],extent:ex};
   const sun=sunOver??sunDirection(time),ns=ex.ns,nA=ex.b1>ex.b0?Math.min(Math.max(Math.round(ns*(ex.s1-ex.s0)/Math.max(ex.s1-ex.s0+ex.b1-ex.b0,1)),Math.floor(ns/4)),Math.floor(ns*3/4)):ns,ss=(ex.s1-ex.s0)/Math.max(nA,1),ssB=(ex.b1-ex.b0)/Math.max(ns-nA,1);
+  const {ya,yb}=slab(high),slabFade=smoothstep(240,520,Math.abs(eye[1]-(ya+yb)*.5));
   const grade=[1-.8*night,1-.73*night,1-.5*night],fog=[.08*(1-night),.15*(1-night),.2*(1-night)];
   let trans=1;const light=[0,0,0];
   for(let i=0;i<ns;i++) {
@@ -78,7 +79,8 @@ export function march(o) {
     const s=density(pos,t,high,centre,coverage,o.mask);
     if(s[0]<=.001)continue;
     const tail=ex.capped&&inA?1-ex.cutK*smoothstep(.55,1,(ts-ex.s0)/(ex.s1-ex.s0)):1;
-    const w=(1-smoothstep(FADE_START,CLOUD_HALF_SIZE,ts))*.96*ex.sEdge*tail;
+    const nearFade=smoothstep(350,950,ts);
+    const w=(1-smoothstep(FADE_START,CLOUD_HALF_SIZE,ts))*.96*ex.sEdge*tail*nearFade*slabFade;
     const absorb=(1-Math.exp(-s[0]*(inA?ss:ssB)*.008))*w;
     let shade=1;
     if(high){const sd=density([pos[0]+sun[0]*ss*2.5,pos[1]+sun[1]*ss*2.5,pos[2]+sun[2]*ss*2.5],t,high,centre,coverage,o.mask)[0];shade=mix(mix(.65,1,Math.exp(-sd*2)),1,smoothstep(.7,1,s[2]))*(1+.8*Math.max(dot(dir,sun),0)**6);}
